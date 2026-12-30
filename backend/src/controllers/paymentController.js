@@ -4,6 +4,7 @@ const mongoose = require("mongoose");
 const UserModel = require("../models/UserModel");
 const TransactionModel = require("../models/TransactionModel");
 const PaymentOrderModel = require("../models/PaymentOrderModel");
+const { paymentsEnabled, razorpayKeySecret } = require("../config/tradingMode");
 
 const toPaise = (value) => {
   const amount = Number(value);
@@ -13,16 +14,21 @@ const toPaise = (value) => {
   return paise;
 };
 
-// Initialize Razorpay
-// ⚠️ IMPORTANT: Ensure these keys are in your backend .env file
-const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID, 
-  key_secret: process.env.RAZORPAY_KEY_SECRET,
-});
+const getRazorpayClient = () => {
+  const keyId = process.env.RAZORPAY_KEY_ID;
+  const keySecret = process.env.RAZORPAY_KEY_SECRET;
+  if (!keyId || !keySecret) return null;
+  return new Razorpay({ key_id: keyId, key_secret: keySecret });
+};
 
 // 1. Create Order (Deposit)
 module.exports.createOrder = async (req, res) => {
+  if (!paymentsEnabled) {
+    return res.status(503).json({ message: "Razorpay deposits require configured test-mode credentials while trading remains paper-only." });
+  }
   try {
+    const razorpay = getRazorpayClient();
+    if (!razorpay) return res.status(503).json({ message: "Razorpay test credentials are not configured." });
     const amountInPaise = toPaise(req.body.amount);
     if (amountInPaise === null || amountInPaise < 100) {
       return res.status(400).json({ message: "Invalid amount" });
@@ -57,6 +63,11 @@ module.exports.verifyPayment = async (req, res) => {
     if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
       return res.status(400).json({ message: "Missing payment details" });
     }
+    if (!razorpayKeySecret) {
+      return res.status(503).json({ message: "Razorpay credentials are not configured." });
+    }
+    const razorpay = getRazorpayClient();
+    if (!razorpay) return res.status(503).json({ message: "Razorpay credentials are not configured." });
 
     // Verify Signature
     const body = razorpay_order_id + "|" + razorpay_payment_id;
@@ -185,6 +196,9 @@ module.exports.verifyPayment = async (req, res) => {
 
 // 3. Withdraw Funds
 module.exports.withdrawFunds = async (req, res) => {
+  if (!paymentsEnabled) {
+    return res.status(503).json({ message: "Withdrawals are unavailable because this wallet is a paper-trading balance." });
+  }
   let session;
   try {
     const amountInPaise = toPaise(req.body.amount);

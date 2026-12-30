@@ -11,9 +11,9 @@
 </p>
 
 <p align="center">
-  <strong>A comprehensive, real-time Trading Dashboard UI (inspired by modern broker platforms).</strong><br/>
-  Track markets, execute mock trades, manage your portfolio,<br/>
-  and analyze real-time candlestick charts.
+  <strong>A paper-trading dashboard inspired by broker platforms.</strong><br/>
+  Track markets, execute paper trades, manage your portfolio,<br/>
+  and analyze historical candlestick charts.
 </p>
 
 <p align="center">
@@ -28,10 +28,10 @@
 
 | Feature | Description |
 |---|---|
-| 📈 Real-Time Market Data | Live stock prices streaming via WebSockets and Yahoo Finance API |
+| 📈 Market Quotes | Yahoo Finance informational quotes streamed through WebSockets; quote age and provider delay are shown where available |
 | 🕯️ Interactive Charting | Advanced candlestick charts powered by Lightweight Charts and Chart.js |
 | 💼 Portfolio Management | Track holdings, active positions, and order history in real-time |
-| 💳 Integrated Payments | Fund management and wallet top-ups powered by Razorpay |
+| 💳 Funds | Paper wallet and simulated ledger; real deposits and withdrawals are disabled |
 | 📱 Instant Notifications | Important account and trade alerts via Twilio (SMS) and Nodemailer |
 | 🔐 Secure Authentication | Robust user authentication using JWT, bcrypt, and helmet for security |
 | 🛡️ Input Validation | Strict schema validation across all endpoints using Zod |
@@ -45,10 +45,10 @@
 | **Backend Framework** | Node.js + Express.js 5 |
 | **Database** | MongoDB (Mongoose) |
 | **Real-Time Engine** | Socket.io |
-| **Market Data** | yahoo-finance2 |
+| **Market Data** | yahoo-finance2 (informational only; not an execution-grade or licensed real-time feed) |
 | **Charting** | Lightweight Charts / React-Chartjs-2 |
 | **Styling** | Material UI / Custom CSS |
-| **Payments** | Razorpay |
+| **Payments** | Razorpay test checkout credits virtual paper funds; live deposits and withdrawals are disabled |
 | **Communications** | Twilio / Nodemailer |
 
 ## 📁 Project Structure
@@ -121,6 +121,10 @@ Create `.env` files in both the backend and frontend directories based on the ta
 
 ## 🔑 Environment Variables
 
+The app runs in **paper trading mode** by default. Orders update the simulated portfolio and are never sent to a broker. Razorpay Checkout remains available in test mode and successful test payments credit virtual paper funds only. Live deposits and withdrawals remain disabled because the app does not connect broker cash or payouts. Setting `TRADING_MODE=live` does not enable live orders: the API rejects order placement until a broker adapter is implemented and configured. `GET /config` reports current capabilities. Payment verification remains available for previously initiated payments.
+
+Yahoo Finance data is informational and not intended for trading or investing, so this app never uses it to execute paper or live orders. Order submission and pending-order fills remain disabled until an execution-grade market-data provider is connected. Portfolio snapshots are skipped when a holding has no execution-grade quote. Production use requires a properly licensed data source and broker connection.
+
 ### Backend (backend/.env)
 
 | Variable | Description | Required |
@@ -128,8 +132,10 @@ Create `.env` files in both the backend and frontend directories based on the ta
 | PORT | API Port (e.g., 3000) | ✅ |
 | MONGODB_URL | MongoDB connection string | ✅ |
 | JWT_SECRET | Secret key for signing tokens | ✅ |
-| RAZORPAY_KEY_ID | Razorpay public key | ✅ |
-| RAZORPAY_KEY_SECRET | Razorpay secret key | ✅ |
+| TRADING_MODE | `paper` (default); `live` is unavailable until a broker adapter is connected | — |
+| RAZORPAY_MODE | `test` (default); live-mode checkout is disabled without a connected broker | — |
+| RAZORPAY_KEY_ID | Razorpay key ID. Test deposits require an `rzp_test_` key | For test deposits |
+| RAZORPAY_KEY_SECRET | Razorpay secret for order creation and signature verification | For test deposits |
 | EMAIL_USER | SMTP email address | ✅ |
 | EMAIL_PASS |SMTP email password | ✅ |
 
@@ -139,7 +145,6 @@ Create `.env` files in both the backend and frontend directories based on the ta
 |---|---|---|
 | VITE_API_URL | Backend API Base URL | ✅ |
 | VITE_WS_URL | WebSocket Server URL | ✅ |
-| VITE_RAZORPAY_KEY_ID | Razorpay Checkout key ID for the selected test/live environment | ✅ |
 
 
 ## 🔌 Core API Routes
@@ -148,10 +153,12 @@ Create `.env` files in both the backend and frontend directories based on the ta
 |---|---|---|
 | /api/auth/signup | POST | Register a new user |
 | /api/auth/login | POST | Authenticate and receive JWT |
-| /api/market/quotes | GET | Fetch real-time market data |
-| /api/orders/place | POST | Place a buy/sell market order |
-| /api/holdings | GET | Retrieve user portfolio holdings |
-| /api/payment/create | POST | Initialize Razorpay transaction |
+| /market/prices | GET | Fetch informational quote data |
+| /newOrder | POST | Disabled until an execution-grade market-data provider is connected |
+| /allHoldings | GET | Retrieve the authenticated user's paper holdings |
+| /payment/create-order | POST | Create a Razorpay test-mode checkout order |
+| /payment/verify-payment | POST | Verify an already initiated Razorpay payment |
+| /config | GET | Report trading and payment capabilities |
 
 
 ## 🤝 Contributing

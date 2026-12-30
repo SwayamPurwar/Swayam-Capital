@@ -169,6 +169,9 @@ const WatchList = () => {
         />
         <span className="counts">{watchlist.length} / 50</span>
       </div>
+      <p style={{ fontSize: "11px", color: "#888", margin: "8px 0 12px" }}>
+        Yahoo Finance quotes are display-only. Order execution stays disabled until an execution-grade market-data provider is connected.
+      </p>
 
       <ul className="list">
         {isSearching ? (
@@ -191,7 +194,9 @@ const WatchList = () => {
                 <div className="item">
                   <span className="percent">{stock.percent}</span>
                   {stock.isDown ? <KeyboardArrowDown style={{fontSize:"14px", color:"#df514d"}}/> : <KeyboardArrowUp style={{fontSize:"14px", color:"#4caf50"}}/>} 
-                  <span className={`price ${stock.isDown ? "loss" : "profit"}`}>{stock.price.toFixed(2)}</span>
+                  <span className={`price ${stock.isDown ? "loss" : "profit"}`} title={`${stock.quoteSource || "Quote source unavailable"} · ${stock.quoteStatus || "No verified execution quote"}${stock.quoteTime ? ` · ${new Date(stock.quoteTime).toLocaleString()}` : ""}`}>
+                    {Number(stock.price || 0).toFixed(2)}
+                  </span>
                 </div>
 
                 <div className="actions">
@@ -204,11 +209,15 @@ const WatchList = () => {
                         </Tooltip>
                     ) : (
                       <>
-                        <Tooltip title="Buy (B)" placement="top" arrow TransitionComponent={Grow}>
-                            <button className="action-btn buy-btn" onClick={() => handleBuyClick(stock.name, stock.price)}>B</button>
+                        <Tooltip title={stock.isTradable ? "Buy (B)" : (stock.quoteStatus || "Waiting for a fresh regular-session quote")} placement="top" arrow TransitionComponent={Grow}>
+                            <span>
+                              <button className="action-btn buy-btn" disabled={!stock.isTradable} onClick={() => handleBuyClick(stock.name, stock.price)}>B</button>
+                            </span>
                         </Tooltip>
-                        <Tooltip title="Sell (S)" placement="top" arrow TransitionComponent={Grow}>
-                            <button className="action-btn sell-btn" onClick={() => handleSellClick(stock.name, stock.price)}>S</button>
+                        <Tooltip title={stock.isTradable ? "Sell (S)" : (stock.quoteStatus || "Waiting for a fresh regular-session quote")} placement="top" arrow TransitionComponent={Grow}>
+                            <span>
+                              <button className="action-btn sell-btn" disabled={!stock.isTradable} onClick={() => handleSellClick(stock.name, stock.price)}>S</button>
+                            </span>
                         </Tooltip>
                         <Tooltip title="Analytics (A)" placement="top" arrow TransitionComponent={Grow}>
                             <button className="action-btn" onClick={() => handleChartClick(stock.name)}><BarChartOutlined className="icon"/></button>

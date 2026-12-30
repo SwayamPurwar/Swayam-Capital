@@ -5,6 +5,7 @@ const mongoose = require("mongoose");
 const OrdersModel = require("../models/OrdersModel");
 const HoldingsModel = require("../models/HoldingsModel");
 const UserModel = require("../models/UserModel");
+const { recordPortfolioSnapshots } = require("../services/portfolioSnapshotService");
 
 // ==========================================
 // TELEGRAM HTTP API HELPER (FREE ALERTS)
@@ -54,6 +55,53 @@ let marketData = [];
 
 const toYahooSymbol = (symbol) => (symbol.startsWith("^") || symbol.includes(".")) ? symbol : `${symbol}.NS`;
 
+const getQuoteMetadata = (stock) => {
+  const quoteTime = stock.regularMarketTime instanceof Date
+    ? stock.regularMarketTime
+    : new Date(stock.regularMarketTime || 0);
+  const quoteAgeMs = Date.now() - quoteTime.getTime();
+  const reportedDelay = typeof stock.exchangeDataDelayedBy === "number"
+    ? stock.exchangeDataDelayedBy
+    : null;
+  const hasKnownZeroDelay = reportedDelay === 0;
+  const sourceName = stock.quoteSourceName || "Yahoo Finance";
+  const sourceReportsDelay = /delay/i.test(sourceName);
+  const hasFreshTimestamp = Number.isFinite(quoteTime.getTime()) && quoteAgeMs >= -5000 && quoteAgeMs <= 60_000;
+  // Yahoo Finance is display-only here; even a fresh quote is not an execution feed.
+  const isTradable = false;
+  let quoteStatus = "Quote is not verified for execution";
+
+  if (stock.marketState && stock.marketState !== "REGULAR") {
+    quoteStatus = stock.marketState === "CLOSED" ? "Market closed" : "Outside regular session";
+  } else if ((reportedDelay !== null && reportedDelay > 0) || sourceReportsDelay) {
+    quoteStatus = reportedDelay !== null && reportedDelay > 0
+      ? `Provider reports ${reportedDelay} minute delay`
+      : `Provider reports delayed data (${sourceName})`;
+  } else if (!hasFreshTimestamp) {
+    quoteStatus = "Quote timestamp is stale or unavailable";
+  } else if (!hasKnownZeroDelay) {
+    quoteStatus = "Provider delay is unknown";
+  } else {
+    quoteStatus = "Informational quote only; no execution-grade feed is connected";
+  }
+
+  return {
+    quoteTime: Number.isFinite(quoteTime.getTime()) ? quoteTime.toISOString() : null,
+    quoteAgeSeconds: Number.isFinite(quoteAgeMs) ? Math.max(0, Math.floor(quoteAgeMs / 1000)) : null,
+    reportedDelayMinutes: reportedDelay,
+    quoteSource: sourceName,
+    marketState: stock.marketState || "UNKNOWN",
+    isTradable,
+    quoteStatus,
+  };
+};
+
+const isQuoteTradableNow = (quote) => {
+  if (!quote?.isTradable || !quote.quoteTime) return false;
+  const quoteAgeMs = Date.now() - new Date(quote.quoteTime).getTime();
+  return Number.isFinite(quoteAgeMs) && quoteAgeMs >= -5000 && quoteAgeMs <= 60_000;
+};
+
 // Helper to start tracking a new symbol immediately
 const addSymbolToTracking = (symbol) => {
   if (BASE_SYMBOLS.includes(symbol) || dynamicSymbols.includes(symbol)) return true;
@@ -67,7 +115,7 @@ const addSymbolToTracking = (symbol) => {
 
 module.exports.getMarketPrice = (symbol) => {
   const stock = marketData.find((s) => s.name === symbol);
-  return stock ? stock.price : null;
+  return isQuoteTradableNow(stock) ? stock.price : null;
 };
 
 module.exports.untrackIfUnused = async (name) => {
@@ -224,6 +272,7 @@ module.exports.searchStocks = async (req, res) => {
         percent: `${change > 0 ? "+" : ""}${change.toFixed(2)}%`,
         isDown: change < 0,
         exchange: stock.symbol.endsWith(".BO") ? "BSE" : "NSE",
+        ...getQuoteMetadata(stock),
       };
     });
 
@@ -254,11 +303,13 @@ module.exports.startMarketEngine = (io) => {
           percent: `${change > 0 ? "+" : ""}${change.toFixed(2)}%`,
           isDown: change < 0,
           exchange: stock.symbol.endsWith(".BO") ? "BSE" : "NSE",
+          ...getQuoteMetadata(stock),
         };
         });
 
       io.emit("market-data", marketData);
       await processPendingOrders(marketData, io);
+      await recordPortfolioSnapshots(marketData);
     } catch (error) {
       console.error("Market Engine Error:", error.message);
     } finally {
@@ -305,6 +356,7 @@ const processPendingOrders = async (currentMarketData, io) => {
         name: stock.symbol.endsWith(".BO") ? stock.symbol : stock.symbol.replace(".NS", ""),
         symbol: stock.symbol,
         price: stock.regularMarketPrice,
+        ...getQuoteMetadata(stock),
       }));
     const orderMarketData = [...currentMarketData, ...fallbackMarketData];
 
@@ -325,7 +377,7 @@ const processPendingOrders = async (currentMarketData, io) => {
           session = await mongoose.startSession();
           await session.withTransaction(async () => {
             const stock = orderMarketData.find((item) => item.name === order.name);
-            if (!stock) {
+            if (!isQuoteTradableNow(stock)) {
               order.status = "Pending";
               await order.save({ session });
               return;

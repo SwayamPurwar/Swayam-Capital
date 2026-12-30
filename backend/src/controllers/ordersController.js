@@ -4,6 +4,7 @@ const HoldingsModel = require("../models/HoldingsModel");
 const UserModel = require("../models/UserModel");
 const { getMarketPrice, untrackIfUnused } = require("./marketController");
 const { z } = require("zod"); 
+const { isPaperTrading } = require("../config/tradingMode");
 
 // Validation Schema
 const orderSchema = z.object({
@@ -16,6 +17,9 @@ const orderSchema = z.object({
 });
 
 module.exports.createNewOrder = async (req, res) => {
+  if (!isPaperTrading) {
+    return res.status(503).json({ message: "Live trading is unavailable because no broker is connected. No order was sent." });
+  }
   let session;
   try {
     // 1. INPUT VALIDATION
@@ -30,7 +34,7 @@ module.exports.createNewOrder = async (req, res) => {
 
     // Get live price
     const livePrice = getMarketPrice(name);
-    if (!livePrice) return res.status(400).json({ message: "Invalid stock symbol or market closed" });
+    if (!livePrice) return res.status(503).json({ message: "A fresh, non-delayed quote during regular market hours is unavailable. No order was placed." });
 
     // Determine Status (Limit Order Logic)
     let isPending = false;

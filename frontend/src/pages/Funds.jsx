@@ -3,7 +3,7 @@ import axios from "axios";
 import { toast } from "react-toastify";
 import { API_URL } from "../config";
 import { UserContext } from "../context/UserContextValue";
-import FundsWindow from "../components/FundsWindow"; 
+import FundsWindow from "../components/FundsWindow";
 
 const RowItem = ({ label, value, isBlue }) => (
   <div style={{ display: "flex", justifyContent: "space-between", padding: "15px 0", borderBottom: "1px solid #2b2b2b", fontSize: "13px" }}>
@@ -33,8 +33,9 @@ const loadRazorpay = () => {
 const Funds = () => {
   const { user, updateBalance } = useContext(UserContext);
   const [transactions, setTransactions] = useState([]);
+  const [platformConfig, setPlatformConfig] = useState({ tradingMode: "paper", brokerConnected: false, liveTradingAvailable: false, paymentsEnabled: false, withdrawalsEnabled: false, razorpayMode: "test", razorpayKeyId: null });
   const [isWindowOpen, setIsWindowOpen] = useState(false);
-  const [windowType, setWindowType] = useState("deposit");
+  const [isPaymentStarting, setIsPaymentStarting] = useState(false);
   const [pendingPayment, setPendingPayment] = useState(() => {
     try {
       return JSON.parse(sessionStorage.getItem("pendingPaymentVerification") || "null");
@@ -42,8 +43,6 @@ const Funds = () => {
       return null;
     }
   });
-
-  const RAZORPAY_KEY_ID = import.meta.env.VITE_RAZORPAY_KEY_ID;
 
   async function fetchTransactions() {
     try {
@@ -73,21 +72,68 @@ const Funds = () => {
         headers: { Authorization: `Bearer ${localStorage.getItem("token")}` }
       });
       updateBalance(verifyRes.data.newBalance);
-      toast.success(`Successfully added ₹${payment.amount}`);
+      toast.success(`Added ₹${payment.amount} in Razorpay test funds.`);
       try {
         sessionStorage.removeItem("pendingPaymentVerification");
       } catch (storageError) {
         console.warn("Could not clear saved payment verification:", storageError);
       }
       setPendingPayment(null);
-      setIsWindowOpen(false);
       fetchTransactions();
     } catch (error) {
       toast.error(error.response?.data?.message || "Payment verification failed. You can retry it here.");
     }
   };
 
+  const handleDeposit = async (amount) => {
+    if (!platformConfig.paymentsEnabled || !platformConfig.razorpayKeyId) {
+      toast.error("Razorpay test checkout is not configured on this deployment.");
+      return;
+    }
+
+    setIsPaymentStarting(true);
+    try {
+      await loadRazorpay();
+      const { data: order } = await axios.post(`${API_URL}/payment/create-order`, { amount }, {
+        headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
+      });
+
+      const checkout = new window.Razorpay({
+        key: platformConfig.razorpayKeyId,
+        amount: order.amount,
+        currency: order.currency || "INR",
+        name: "Swayam Capital",
+        description: "Razorpay test payment for a virtual paper-trading balance",
+        order_id: order.id,
+        handler: (response) => verifyDeposit({ ...response, amount: order.amount / 100 }),
+        prefill: {
+          name: user.name || "",
+          email: user.email || "",
+          contact: user.phone || "",
+        },
+        theme: { color: "#4caf50" },
+      });
+      checkout.on("payment.failed", () => toast.error("Razorpay test payment failed."));
+      checkout.open();
+    } catch (error) {
+      console.error("Razorpay test checkout failed to start:", error);
+      toast.error(error.response?.data?.message || "Could not start Razorpay test checkout.");
+    } finally {
+      setIsPaymentStarting(false);
+    }
+  };
+
+  const handleTransaction = (amount, type) => {
+    if (type !== "deposit") {
+      toast.error("Withdrawals are unavailable because this is a virtual paper-trading balance.");
+      return;
+    }
+    setIsWindowOpen(false);
+    handleDeposit(amount);
+  };
+
   useEffect(() => {
+    axios.get(`${API_URL}/config`).then(({ data }) => setPlatformConfig(data)).catch(() => {});
     const token = localStorage.getItem("token");
     axios.get(`${API_URL}/payment/transactions`, {
       headers: { Authorization: `Bearer ${token}` }
@@ -95,83 +141,14 @@ const Funds = () => {
       .catch(() => console.error("Failed to load transactions"));
   }, [user.walletBalance]);
 
-  const openModal = (type) => {
-    setWindowType(type);
-    setIsWindowOpen(true);
-  };
-
-  // ✅ Central Transaction Handler
-  const handleTransaction = async (amount, type) => {
-    const token = localStorage.getItem("token");
-
-    // --- CASE 1: WITHDRAW (Standard API Call) ---
-    if (type === "withdraw") {
-      try {
-        const res = await axios.post(`${API_URL}/payment/withdraw`, 
-          { amount }, 
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-        updateBalance(res.data.newBalance);
-        toast.success(`Successfully withdrew ₹${amount}`);
-        setIsWindowOpen(false);
-        fetchTransactions();
-      } catch (error) {
-        toast.error(error.response?.data?.message || "Withdrawal failed");
-      }
-      return;
-    }
-
-    // --- CASE 2: DEPOSIT (Razorpay Flow) ---
-    if (type === "deposit") {
-      if (!RAZORPAY_KEY_ID) {
-        toast.error("Payments are not configured on this deployment");
-        return;
-      }
-      try {
-        await loadRazorpay();
-        // 1. Create Order
-        const { data: order } = await axios.post(`${API_URL}/payment/create-order`, 
-          { amount }, 
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-
-        // 2. Configure Razorpay
-        const options = {
-          key: RAZORPAY_KEY_ID,
-          amount: order.amount,
-          currency: "INR",
-          name: "Swayam Capital",
-          description: "Add Funds to Wallet",
-          order_id: order.id,
-          handler: async function (response) {
-            await verifyDeposit({ ...response, amount });
-          },
-          prefill: {
-            name: user.name || "",
-            email: user.email || "",
-            contact: user.phone || "",
-          },
-          theme: { color: "#4caf50" },
-        };
-
-        const rzp = new window.Razorpay(options);
-        rzp.open();
-
-      } catch (error) {
-        console.error(error);
-        toast.error("Failed to initiate payment");
-      }
-    }
-  };
-
   return (
     <div style={{ padding: "30px 40px", maxWidth: "1200px", margin: "0 auto" }}>
-      
+
       {isWindowOpen && (
-        <FundsWindow 
-            type={windowType} 
-            closeWindow={() => setIsWindowOpen(false)} 
-            handleTransaction={handleTransaction} 
+        <FundsWindow
+          type="deposit"
+          closeWindow={() => setIsWindowOpen(false)}
+          handleTransaction={handleTransaction}
         />
       )}
 
@@ -182,18 +159,22 @@ const Funds = () => {
         </div>
       )}
 
+      <div role="status" style={{ marginBottom: "20px", padding: "14px 18px", border: "1px solid #4184f3", borderRadius: "4px", background: "rgba(65, 132, 243, 0.08)", color: "#cecece", fontSize: "13px" }}>
+        <strong style={{ color: "#8ab4ff" }}>{platformConfig.tradingMode === "paper" ? "Paper trading account" : "Trading account"}</strong>
+        <div style={{ marginTop: "5px", color: "#aaa" }}>
+          {platformConfig.brokerConnected ? "This balance is synchronized with your broker." : "This is a simulated balance. No broker is connected, so orders are not sent anywhere."} {platformConfig.paymentsEnabled ? "Razorpay is in test mode; successful test payments add virtual funds only." : "Razorpay checkout is unavailable until test mode and test credentials are configured."} Withdrawals are disabled.
+        </div>
+      </div>
+
       {/* Top Header */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid #2b2b2b", paddingBottom: "20px", marginBottom: "30px" }}>
         <div style={{ display: "flex", gap: "20px", fontSize: "13px", color: "#cecece" }}>
           <span style={{ color: "#ff5722", borderBottom: "2px solid #ff5722", paddingBottom: "20px", marginBottom: "-22px", fontWeight: "500" }}>Funds</span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: "15px" }}>
-          <span style={{ fontSize: "11px", color: "#888" }}>Instant, zero-cost fund transfers with UPI</span>
-          <button onClick={() => openModal("deposit")} style={{ backgroundColor: "#4caf50", color: "#fff", border: "none", padding: "8px 15px", borderRadius: "3px", cursor: "pointer", fontSize: "13px", fontWeight: "500" }}>
-            <i className="fa-solid fa-plus" style={{marginRight: "5px"}}></i> Add funds
-          </button>
-          <button onClick={() => openModal("withdraw")} style={{ backgroundColor: "#4184f3", color: "#fff", border: "none", padding: "8px 15px", borderRadius: "3px", cursor: "pointer", fontSize: "13px", fontWeight: "500" }}>
-            <i className="fa-solid fa-arrow-rotate-right" style={{marginRight: "5px"}}></i> Withdraw
+          <span style={{ fontSize: "11px", color: "#888" }}>Razorpay test checkout</span>
+          <button type="button" disabled={!platformConfig.paymentsEnabled || isPaymentStarting} onClick={() => setIsWindowOpen(true)} style={{ backgroundColor: "#4caf50", color: "#fff", border: "none", padding: "8px 15px", borderRadius: "3px", cursor: platformConfig.paymentsEnabled ? "pointer" : "not-allowed", fontSize: "13px", fontWeight: "500", opacity: platformConfig.paymentsEnabled ? 1 : 0.55 }}>
+            <i className="fa-solid fa-plus" style={{ marginRight: "5px" }} /> {isPaymentStarting ? "Opening checkout…" : "Add test funds"}
           </button>
         </div>
       </div>
@@ -211,9 +192,9 @@ const Funds = () => {
              <span style={{ fontSize: "11px", color: "#4184f3", cursor: "pointer" }}><i className="fa-solid fa-circle-info"></i> View statement</span>
           </div>
 
-          <RowItem label="Available margin" value={Number(user.walletBalance).toLocaleString('en-IN', {minimumFractionDigits: 2})} isBlue={true} />
+          <RowItem label="Virtual available margin" value={Number(user.walletBalance).toLocaleString('en-IN', {minimumFractionDigits: 2})} isBlue={true} />
           <RowItem label="Used margin" value={Number(user.usedMargin || 0).toLocaleString('en-IN', {minimumFractionDigits: 2})} />
-          <RowItem label="Available cash" value={Number(user.walletBalance).toLocaleString('en-IN', {minimumFractionDigits: 2})} />
+          <RowItem label="Virtual available balance" value={Number(user.walletBalance).toLocaleString('en-IN', {minimumFractionDigits: 2})} />
           <div style={{ height: "20px" }}></div>
           <RowItem label="Opening balance" value={Number(user.walletBalance + (user.usedMargin || 0) + (user.reservedFunds || 0)).toLocaleString('en-IN', {minimumFractionDigits: 2})} />
         </div>

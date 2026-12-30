@@ -10,6 +10,7 @@ const rateLimit = require("express-rate-limit");
 const jwt = require("jsonwebtoken");
 
 dotenv.config();
+const tradingMode = require("./src/config/tradingMode");
 
 // Ensure critical variables exist
 if (!process.env.JWT_SECRET || !process.env.MONGODB_URL) {
@@ -86,6 +87,21 @@ app.get("/", (req, res) => {
     res.send("<h1>Swayam Capital Backend is Running!</h1>");
 });
 
+app.get("/config", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json({
+    tradingMode: tradingMode.liveBrokerConfigured ? tradingMode.tradingMode : "paper",
+    requestedTradingMode: tradingMode.tradingMode,
+    brokerConnected: tradingMode.liveBrokerConfigured,
+    liveTradingAvailable: tradingMode.liveBrokerConfigured,
+    orderExecutionAvailable: false,
+    razorpayMode: tradingMode.razorpayMode,
+    razorpayKeyId: tradingMode.razorpayKeyId,
+    paymentsEnabled: tradingMode.paymentsEnabled,
+    withdrawalsEnabled: tradingMode.withdrawalsEnabled,
+  });
+});
+
 // Routes
 app.use("/", require("./src/routes/holdingsRoute")); 
 app.use("/", require("./src/routes/ordersRoute"));
@@ -93,6 +109,7 @@ app.use("/auth", require("./src/routes/authRoute"));
 app.use("/market", require("./src/routes/marketRoute")); 
 app.use("/user", require("./src/routes/userRoute")); 
 app.use("/payment", require("./src/routes/paymentRoute"));
+app.use("/portfolio", require("./src/routes/portfolioRoute"));
 
 require("./src/controllers/marketController").startMarketEngine(io);
 

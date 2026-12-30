@@ -19,6 +19,8 @@ const FundsWindow = ({ type, closeWindow, handleTransaction }) => {
             <legend>Amount ({isDeposit ? "+ Add" : "- Withdraw"})</legend>
             <input
               type="number"
+              min="1"
+              step="0.01"
               placeholder="Enter amount"
               onChange={(e) => setAmount(e.target.value)}
               value={amount}
@@ -44,14 +46,14 @@ const FundsWindow = ({ type, closeWindow, handleTransaction }) => {
       </div>
 
       <div className="buttons">
-        <span>{isDeposit ? "UPI / Netbanking" : "Transfer to Bank Account"}</span>
+        <span>{isDeposit ? "Razorpay test checkout · virtual funds only" : "Transfer to Bank Account"}</span>
         <div>
           <button 
             className="btn" 
             style={{ backgroundColor: isDeposit ? "#4caf50" : "#4184f3", border: "none", color: "#fff", cursor: "pointer" }} 
             onClick={onSubmit}
           >
-            {isDeposit ? "Add Funds" : "Withdraw"}
+            {isDeposit ? "Continue to test checkout" : "Withdraw"}
           </button>
           <button className="btn btn-grey" onClick={closeWindow} style={{ border: "none", marginLeft: "10px", cursor: "pointer" }}>
             Cancel
