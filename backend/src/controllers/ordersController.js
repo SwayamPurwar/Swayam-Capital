@@ -34,7 +34,7 @@ module.exports.createNewOrder = async (req, res) => {
 
     // Get live price
     const livePrice = getMarketPrice(name);
-    if (!livePrice) return res.status(503).json({ message: "A fresh, non-delayed quote during regular market hours is unavailable. No order was placed." });
+    if (!livePrice) return res.status(503).json({ message: "A regular-session quote no more than 15 minutes old is unavailable. No paper order was placed." });
 
     // Determine Status (Limit Order Logic)
     let isPending = false;

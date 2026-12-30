@@ -123,7 +123,7 @@ Create `.env` files in both the backend and frontend directories based on the ta
 
 The app runs in **paper trading mode** by default. Orders update the simulated portfolio and are never sent to a broker. Razorpay Checkout remains available in test mode and successful test payments credit virtual paper funds only. Live deposits and withdrawals remain disabled because the app does not connect broker cash or payouts. Setting `TRADING_MODE=live` does not enable live orders: the API rejects order placement until a broker adapter is implemented and configured. `GET /config` reports current capabilities. Payment verification remains available for previously initiated payments.
 
-Yahoo Finance data is informational and not intended for trading or investing, so this app never uses it to execute paper or live orders. Order submission and pending-order fills remain disabled until an execution-grade market-data provider is connected. Portfolio snapshots are skipped when a holding has no execution-grade quote. Production use requires a properly licensed data source and broker connection.
+Yahoo Finance quotes are used for free display and may be delayed; the provider does not guarantee a fixed delay or realtime service level. Paper orders can use a quote only during the regular session when its timestamp is no more than 15 minutes old and any reported delay is no more than 15 minutes. Simulated fills are approximate and are never sent to a broker. Razorpay test deposits continue to credit virtual paper funds only; withdrawals are disabled.
 
 ### Backend (backend/.env)
 

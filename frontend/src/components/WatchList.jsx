@@ -170,7 +170,7 @@ const WatchList = () => {
         <span className="counts">{watchlist.length} / 50</span>
       </div>
       <p style={{ fontSize: "11px", color: "#888", margin: "8px 0 12px" }}>
-        Yahoo Finance quotes are display-only. Order execution stays disabled until an execution-grade market-data provider is connected.
+        Paper orders use Yahoo Finance quotes, which may be delayed. No orders are sent to a broker.
       </p>
 
       <ul className="list">
@@ -181,6 +181,7 @@ const WatchList = () => {
         ) : (
           displayList.map((stock, index) => {
             const isInWatchlist = watchlist.some(w => w.name === stock.name);
+            const canPaperTrade = stock.isPaperTradeable;
 
             return (
               <li key={index}>
@@ -209,14 +210,14 @@ const WatchList = () => {
                         </Tooltip>
                     ) : (
                       <>
-                        <Tooltip title={stock.isTradable ? "Buy (B)" : (stock.quoteStatus || "Waiting for a fresh regular-session quote")} placement="top" arrow TransitionComponent={Grow}>
+                        <Tooltip title={canPaperTrade ? "Paper buy (quote may be delayed)" : (stock.quoteStatus || "Waiting for a fresh regular-session quote")} placement="top" arrow TransitionComponent={Grow}>
                             <span>
-                              <button className="action-btn buy-btn" disabled={!stock.isTradable} onClick={() => handleBuyClick(stock.name, stock.price)}>B</button>
+                              <button className="action-btn buy-btn" disabled={!canPaperTrade} onClick={() => handleBuyClick(stock.name, stock.price)}>B</button>
                             </span>
                         </Tooltip>
-                        <Tooltip title={stock.isTradable ? "Sell (S)" : (stock.quoteStatus || "Waiting for a fresh regular-session quote")} placement="top" arrow TransitionComponent={Grow}>
+                        <Tooltip title={canPaperTrade ? "Paper sell (quote may be delayed)" : (stock.quoteStatus || "Waiting for a fresh regular-session quote")} placement="top" arrow TransitionComponent={Grow}>
                             <span>
-                              <button className="action-btn sell-btn" disabled={!stock.isTradable} onClick={() => handleSellClick(stock.name, stock.price)}>S</button>
+                              <button className="action-btn sell-btn" disabled={!canPaperTrade} onClick={() => handleSellClick(stock.name, stock.price)}>S</button>
                             </span>
                         </Tooltip>
                         <Tooltip title="Analytics (A)" placement="top" arrow TransitionComponent={Grow}>

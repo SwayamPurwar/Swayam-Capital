@@ -6,6 +6,7 @@ const OrdersModel = require("../models/OrdersModel");
 const HoldingsModel = require("../models/HoldingsModel");
 const UserModel = require("../models/UserModel");
 const { recordPortfolioSnapshots } = require("../services/portfolioSnapshotService");
+const { isPaperTrading } = require("../config/tradingMode");
 
 // ==========================================
 // TELEGRAM HTTP API HELPER (FREE ALERTS)
@@ -54,6 +55,7 @@ let dynamicSymbols = [];
 let marketData = [];
 
 const toYahooSymbol = (symbol) => (symbol.startsWith("^") || symbol.includes(".")) ? symbol : `${symbol}.NS`;
+const MAX_PAPER_QUOTE_AGE_MS = 15 * 60 * 1000;
 
 const getQuoteMetadata = (stock) => {
   const quoteTime = stock.regularMarketTime instanceof Date
@@ -67,6 +69,10 @@ const getQuoteMetadata = (stock) => {
   const sourceName = stock.quoteSourceName || "Yahoo Finance";
   const sourceReportsDelay = /delay/i.test(sourceName);
   const hasFreshTimestamp = Number.isFinite(quoteTime.getTime()) && quoteAgeMs >= -5000 && quoteAgeMs <= 60_000;
+  const isPaperTradeable = stock.marketState === "REGULAR" &&
+    Number.isFinite(stock.regularMarketPrice) && stock.regularMarketPrice > 0 &&
+    (reportedDelay === null || reportedDelay <= 15) &&
+    Number.isFinite(quoteAgeMs) && quoteAgeMs >= -5000 && quoteAgeMs <= MAX_PAPER_QUOTE_AGE_MS;
   // Yahoo Finance is display-only here; even a fresh quote is not an execution feed.
   const isTradable = false;
   let quoteStatus = "Quote is not verified for execution";
@@ -77,6 +83,8 @@ const getQuoteMetadata = (stock) => {
     quoteStatus = reportedDelay !== null && reportedDelay > 0
       ? `Provider reports ${reportedDelay} minute delay`
       : `Provider reports delayed data (${sourceName})`;
+  } else if (isPaperTradeable && quoteAgeMs > 60_000) {
+    quoteStatus = "Delayed quote; paper trading only";
   } else if (!hasFreshTimestamp) {
     quoteStatus = "Quote timestamp is stale or unavailable";
   } else if (!hasKnownZeroDelay) {
@@ -92,14 +100,15 @@ const getQuoteMetadata = (stock) => {
     quoteSource: sourceName,
     marketState: stock.marketState || "UNKNOWN",
     isTradable,
+    isPaperTradeable,
     quoteStatus,
   };
 };
 
-const isQuoteTradableNow = (quote) => {
-  if (!quote?.isTradable || !quote.quoteTime) return false;
+const isQuoteUsableForPaperTrading = (quote) => {
+  if (!quote?.isPaperTradeable || !quote.quoteTime) return false;
   const quoteAgeMs = Date.now() - new Date(quote.quoteTime).getTime();
-  return Number.isFinite(quoteAgeMs) && quoteAgeMs >= -5000 && quoteAgeMs <= 60_000;
+  return Number.isFinite(quoteAgeMs) && quoteAgeMs >= -5000 && quoteAgeMs <= MAX_PAPER_QUOTE_AGE_MS;
 };
 
 // Helper to start tracking a new symbol immediately
@@ -115,7 +124,7 @@ const addSymbolToTracking = (symbol) => {
 
 module.exports.getMarketPrice = (symbol) => {
   const stock = marketData.find((s) => s.name === symbol);
-  return isQuoteTradableNow(stock) ? stock.price : null;
+  return isPaperTrading && isQuoteUsableForPaperTrading(stock) ? stock.price : null;
 };
 
 module.exports.untrackIfUnused = async (name) => {
@@ -308,7 +317,7 @@ module.exports.startMarketEngine = (io) => {
         });
 
       io.emit("market-data", marketData);
-      await processPendingOrders(marketData, io);
+      if (isPaperTrading) await processPendingOrders(marketData, io);
       await recordPortfolioSnapshots(marketData);
     } catch (error) {
       console.error("Market Engine Error:", error.message);
@@ -377,7 +386,7 @@ const processPendingOrders = async (currentMarketData, io) => {
           session = await mongoose.startSession();
           await session.withTransaction(async () => {
             const stock = orderMarketData.find((item) => item.name === order.name);
-            if (!isQuoteTradableNow(stock)) {
+            if (!isQuoteUsableForPaperTrading(stock)) {
               order.status = "Pending";
               await order.save({ session });
               return;

@@ -157,7 +157,7 @@ const Dashboard = () => {
         </div>
         <div className={`dashboard-market-status ${isConnected ? "is-live" : "is-offline"}`}>
           <span aria-hidden="true" />
-          {isConnected ? "Yahoo Finance · informational quotes" : "Connecting to quote feed"}
+          {isConnected ? "Yahoo Finance · may be delayed" : "Connecting to quote feed"}
         </div>
       </header>
 

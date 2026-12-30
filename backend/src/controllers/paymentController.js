@@ -4,7 +4,7 @@ const mongoose = require("mongoose");
 const UserModel = require("../models/UserModel");
 const TransactionModel = require("../models/TransactionModel");
 const PaymentOrderModel = require("../models/PaymentOrderModel");
-const { paymentsEnabled, razorpayKeySecret } = require("../config/tradingMode");
+const { paymentsEnabled, withdrawalsEnabled, razorpayKeySecret } = require("../config/tradingMode");
 
 const toPaise = (value) => {
   const amount = Number(value);
@@ -196,7 +196,7 @@ module.exports.verifyPayment = async (req, res) => {
 
 // 3. Withdraw Funds
 module.exports.withdrawFunds = async (req, res) => {
-  if (!paymentsEnabled) {
+  if (!withdrawalsEnabled) {
     return res.status(503).json({ message: "Withdrawals are unavailable because this wallet is a paper-trading balance." });
   }
   let session;

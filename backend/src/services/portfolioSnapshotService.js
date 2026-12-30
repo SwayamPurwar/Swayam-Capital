@@ -11,6 +11,10 @@ const indiaClock = new Intl.DateTimeFormat("en-IN", {
 });
 
 let lastRecordedHour = null;
+let activeHourKey = null;
+let lastAttemptAt = 0;
+let recordedUserIds = new Set();
+const RETRY_MISSING_QUOTES_MS = 60_000;
 
 const isMarketHoursInIndia = (date) => {
   const parts = Object.fromEntries(indiaClock.formatToParts(date).map(({ type, value }) => [type, value]));
@@ -29,7 +33,14 @@ const recordPortfolioSnapshots = async (marketData) => {
   const recordedAt = new Date(now);
   recordedAt.setMinutes(0, 0, 0);
   const hourKey = recordedAt.toISOString();
+  if (activeHourKey !== hourKey) {
+    activeHourKey = hourKey;
+    lastAttemptAt = 0;
+    recordedUserIds = new Set();
+  }
   if (hourKey === lastRecordedHour) return;
+  if (now.getTime() - lastAttemptAt < RETRY_MISSING_QUOTES_MS) return;
+  lastAttemptAt = now.getTime();
 
   const [users, holdings] = await Promise.all([
     UserModel.find({}).select("_id walletBalance").lean(),
@@ -41,7 +52,7 @@ const recordPortfolioSnapshots = async (marketData) => {
   }
 
   const prices = new Map(marketData
-    .filter((quote) => quote.isTradable && Number.isFinite(Number(quote.price)))
+    .filter((quote) => quote.isPaperTradeable && Number.isFinite(Number(quote.price)))
     .map((quote) => [quote.name, Number(quote.price)]));
   const holdingsByUser = new Map();
   for (const holding of holdings) {
@@ -59,7 +70,7 @@ const recordPortfolioSnapshots = async (marketData) => {
     holdingsByUser.set(key, userHoldings);
   }
 
-  const operations = users.map((user) => {
+  const operations = users.filter((user) => !recordedUserIds.has(user._id.toString())).map((user) => {
     const cashBalance = Math.max(0, Number(user.walletBalance) || 0);
     const portfolio = holdingsByUser.get(user._id.toString()) || { value: 0, invested: 0 };
     if (portfolio.missingPrice) return null;
@@ -80,7 +91,8 @@ const recordPortfolioSnapshots = async (marketData) => {
   const validOperations = operations.filter(Boolean);
   if (!validOperations.length) return;
   await PortfolioSnapshotModel.bulkWrite(validOperations, { ordered: false });
-  lastRecordedHour = hourKey;
+  validOperations.forEach(({ updateOne }) => recordedUserIds.add(updateOne.filter.userId.toString()));
+  if (users.every((user) => recordedUserIds.has(user._id.toString()))) lastRecordedHour = hourKey;
 };
 
 module.exports = { recordPortfolioSnapshots };
