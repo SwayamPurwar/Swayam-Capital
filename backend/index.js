@@ -7,6 +7,7 @@ const http = require("http");
 const { Server } = require("socket.io");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
+const jwt = require("jsonwebtoken");
 
 dotenv.config();
 
@@ -35,6 +36,21 @@ const limiter = rateLimit({
 });
 app.use("/auth", limiter);
 
+app.use("/market/search", rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: "Search limit reached. Try again shortly.",
+}));
+app.use("/market/history", rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: "Chart request limit reached. Try again shortly.",
+}));
+
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
@@ -43,14 +59,27 @@ const io = new Server(server, {
     credentials: true
   }
 });
+app.set("io", io);
+
+io.on("connection", (socket) => {
+  const token = socket.handshake.auth?.token;
+  if (!token) return;
+
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    socket.join(`user:${decoded.id}`);
+  } catch {
+    socket.disconnect(true);
+  }
+});
 
 app.use(cors({
   origin: ["http://localhost:5173","https://swayamcapital.vercel.app"],
   credentials: true
 }));
 
-app.use(bodyParser.json({ limit: "50mb" }));
-app.use(bodyParser.urlencoded({ limit: "50mb", extended: true }));
+app.use(bodyParser.json({ limit: "1mb" }));
+app.use(bodyParser.urlencoded({ limit: "1mb", extended: true }));
 
 // Root Route
 app.get("/", (req, res) => {

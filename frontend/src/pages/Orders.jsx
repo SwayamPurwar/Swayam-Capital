@@ -1,40 +1,65 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useContext } from "react";
 import axios from "axios";
 import { Link } from "react-router-dom";
 import { io } from "socket.io-client"; 
-import { API_URL } from "../config";
+import { API_URL, WS_URL } from "../config";
+import { toast } from "react-toastify";
+import { UserContext } from "../context/UserContextValue";
 import "./Holdings.css"; // Reuse the dark theme layout classes
 
 const Orders = () => {
   const [orders, setOrders] = useState([]);
   const [activeTab, setActiveTab] = useState("Regular");
+  const [cancelingOrderId, setCancelingOrderId] = useState(null);
+  const { refreshProfile } = useContext(UserContext);
+
+  const fetchOrders = useCallback(async () => {
+    const token = localStorage.getItem("token");
+    const res = await axios.get(`${API_URL}/allOrders`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    setOrders(res.data.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)));
+  }, []);
 
   useEffect(() => {
-    const fetchOrders = () => {
-      const token = localStorage.getItem("token");
-      axios.get(`${API_URL}/allOrders`, {
-        headers: { Authorization: `Bearer ${token}` }
-      }).then((res) => {
-        // Sort orders so newest are at the top
-        const sortedOrders = res.data.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-        setOrders(sortedOrders);
-      }).catch((err) => {
-        console.error("Error fetching orders:", err);
-      });
-    };
-
-    fetchOrders(); 
+    fetchOrders().catch((err) => console.error("Error fetching orders:", err));
     
     // Connect to socket to listen for real-time order execution updates
-    const socket = io(API_URL);
-    socket.on("order-executed", (executedOrder) => {
-      setOrders(prevOrders => prevOrders.map(o => 
-          o._id === executedOrder._id ? { ...o, status: "Executed" } : o
-      ));
+    const socket = io(WS_URL, {
+      auth: { token: localStorage.getItem("token") }
+    });
+    socket.on("order-updated", (updatedOrder) => {
+      refreshProfile().catch((err) => console.error("Error refreshing account:", err));
+      setOrders((prevOrders) => {
+        const exists = prevOrders.some((order) => order._id === updatedOrder._id);
+        return exists
+          ? prevOrders.map((order) => order._id === updatedOrder._id ? updatedOrder : order)
+          : [updatedOrder, ...prevOrders];
+      });
     });
 
     return () => socket.disconnect();
-  }, []);
+  }, [fetchOrders, refreshProfile]);
+
+  const handleCancelOrder = async (orderId) => {
+    setCancelingOrderId(orderId);
+    try {
+      const token = localStorage.getItem("token");
+      const res = await axios.put(`${API_URL}/cancelOrder/${orderId}`, {}, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (res.data.newBalance !== undefined) updateBalance(res.data.newBalance);
+      setOrders((current) => current.map((order) =>
+        order._id === orderId ? { ...order, status: "Cancelled" } : order
+      ));
+      toast.success("Order cancelled");
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Could not cancel order");
+      fetchOrders().catch((fetchErr) => console.error("Error refreshing orders:", fetchErr));
+    } finally {
+      setCancelingOrderId(null);
+    }
+  };
 
   // Logic to filter orders based on the active tab
   const filteredOrders = orders.filter(order => {
@@ -51,7 +76,7 @@ const Orders = () => {
            Orders ({filteredOrders.length})
         </h3>
         <div className="tabs" style={{ margin: "0 auto", paddingRight: "100px" }}>
-          {["Regular", "GTT", "Baskets", "SIPs", "Alerts"].map(tab => (
+          {["Regular", "GTT"].map(tab => (
             <span 
               key={tab}
               className={activeTab === tab ? "active" : ""} 
@@ -90,12 +115,22 @@ const Orders = () => {
                 <th>Avg. price</th>
                 {activeTab === "GTT" && <th>Trigger</th>}
                 <th>Status</th>
+                <th>Action</th>
               </tr>
             </thead>
             <tbody>
               {filteredOrders.map((order, index) => {
                 const isBuy = order.mode === "BUY";
-                const isPending = order.status === "Pending";
+                const statusLabel = {
+                  Pending: "OPEN",
+                  Processing: "PROCESSING",
+                  Executed: "COMPLETE",
+                  Cancelled: "CANCELLED",
+                  Rejected: "REJECTED",
+                }[order.status] || order.status;
+                const statusColor = order.status === "Pending" || order.status === "Processing"
+                  ? "#ff9800"
+                  : order.status === "Executed" ? "#4caf50" : "#df514d";
                 const timeStr = order.createdAt 
                   ? new Date(order.createdAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', second:'2-digit'})
                   : "--:--:--"; 
@@ -138,13 +173,25 @@ const Orders = () => {
                         borderRadius: "2px",
                         fontSize: "10px",
                         fontWeight: "600",
-                        backgroundColor: isPending ? "rgba(255, 152, 0, 0.1)" : "rgba(76, 175, 80, 0.1)",
-                        color: isPending ? "#ff9800" : "#4caf50",
-                        border: `1px solid ${isPending ? "rgba(255, 152, 0, 0.2)" : "rgba(76, 175, 80, 0.2)"}`,
+                        backgroundColor: `${statusColor}1a`,
+                        color: statusColor,
+                        border: `1px solid ${statusColor}33`,
                         textTransform: "uppercase"
                       }}>
-                        {isPending ? "OPEN" : "COMPLETE"}
+                        {statusLabel}
                       </span>
+                    </td>
+                    <td>
+                      {order.status === "Pending" && (
+                        <button
+                          type="button"
+                          onClick={() => handleCancelOrder(order._id)}
+                          disabled={cancelingOrderId === order._id}
+                          style={{ color: "#df514d", background: "transparent", border: "1px solid #df514d", borderRadius: "3px", padding: "4px 8px", cursor: "pointer" }}
+                        >
+                          {cancelingOrderId === order._id ? "Cancelling…" : "Cancel"}
+                        </button>
+                      )}
                     </td>
                   </tr>
                 );

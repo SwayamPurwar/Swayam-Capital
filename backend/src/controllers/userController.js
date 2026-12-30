@@ -1,51 +1,7 @@
 const UserModel = require("../models/UserModel");
 const TransactionModel = require("../models/TransactionModel");
 const HoldingsModel = require("../models/HoldingsModel"); // <--- YOU MISSED THIS IMPORT
-
-module.exports.updateFunds = async (req, res) => {
-  try {
-    const { amount } = req.body;
-    const userId = req.user.id;
-
-    const user = await UserModel.findById(userId);
-    if (!user) {
-      return res.status(404).json({ message: "User not found" });
-    }
-
-    // Validate Withdrawal
-    if (amount < 0 && user.walletBalance + amount < 0) {
-      return res
-        .status(400)
-        .json({ message: "Insufficient funds to withdraw" });
-    }
-
-    // Update Balance
-    user.walletBalance += Number(amount); 
-    await user.save();
-
-    // Create Transaction Record
-    try {
-      await TransactionModel.create({
-        userId,
-        type: amount > 0 ? "DEPOSIT" : "WITHDRAWAL",
-        amount: Math.abs(amount),
-        transactionId: "TXN" + Date.now() + Math.floor(Math.random() * 1000),
-      });
-    } catch (txnError) {
-      console.error("Transaction History Error:", txnError);
-    }
-
-    res.json({
-      message: "Funds updated successfully",
-      newBalance: user.walletBalance,
-    });
-  } catch (error) {
-    console.error("Update Funds Error:", error);
-    res
-      .status(500)
-      .json({ message: "Error updating funds", error: error.message });
-  }
-};
+const OrdersModel = require("../models/OrdersModel");
 
 module.exports.getTransactions = async (req, res) => {
   try {
@@ -71,17 +27,22 @@ module.exports.getUserProfile = async (req, res) => {
 
     // Fetch Holdings to calculate Used Margin
     // This line works now because we imported HoldingsModel at the top
-    const holdings = await HoldingsModel.find({ userId });
+    const [holdings, pendingBuyOrders] = await Promise.all([
+      HoldingsModel.find({ userId }),
+      OrdersModel.find({ userId, mode: "BUY", status: { $in: ["Pending", "Processing"] } }).select("reservedAmount"),
+    ]);
     
     // Calculate total invested amount (Used Margin)
     const usedMargin = holdings.reduce((total, stock) => {
         return total + (stock.qty * stock.avg);
     }, 0);
+    const reservedFunds = pendingBuyOrders.reduce((total, order) => total + (order.reservedAmount || 0), 0);
 
     // Send both user data and the calculated margin
     res.json({ 
         ...user.toObject(), 
-        usedMargin: usedMargin 
+        usedMargin,
+        reservedFunds,
     });
 
   } catch (error) {
@@ -110,16 +71,24 @@ module.exports.updateProfile = async (req, res) => {
   try {
     const { name, phone } = req.body;
     const userId = req.user.id;
+    const normalizedName = typeof name === "string" ? name.trim() : "";
+    const normalizedPhone = typeof phone === "string" ? phone.trim() : "";
+    if (!normalizedName || !/^\d{10}$/.test(normalizedPhone)) {
+      return res.status(400).json({ message: "Enter a name and a valid 10-digit phone number" });
+    }
+    const existingUser = await UserModel.exists({ phone: normalizedPhone, _id: { $ne: userId } });
+    if (existingUser) return res.status(409).json({ message: "Phone number is already in use" });
 
-    // Find the user and update their name and phone
     const updatedUser = await UserModel.findByIdAndUpdate(
       userId,
-      { name, phone },
-      { returnDocument: "after" } // [FIX] Updated
+      { name: normalizedName, phone: normalizedPhone },
+      { returnDocument: "after", runValidators: true }
     ).select("-password");
+    if (!updatedUser) return res.status(404).json({ message: "User not found" });
 
     res.json({ message: "Profile updated successfully!", user: updatedUser });
   } catch (error) {
+    if (error.code === 11000) return res.status(409).json({ message: "Phone number is already in use" });
     console.error("Update Profile Error:", error);
     res.status(500).json({ message: "Error updating profile", error: error.message });
   }

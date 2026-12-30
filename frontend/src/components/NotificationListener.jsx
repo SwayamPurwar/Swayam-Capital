@@ -1,19 +1,18 @@
 import { useEffect, useContext } from "react";
 import { toast } from "react-toastify";
-import { UserContext } from "../context/UserContext"; // Wherever your user context is
+import { UserContext } from "../context/UserContextValue";
 import { io } from "socket.io-client";
-import { API_URL } from "../config";
-
-// Use the same socket instance you use for market data
-const socket = io(API_URL, { transports: ["websocket"] }); 
+import { WS_URL } from "../config";
 
 const NotificationListener = () => {
   const { user } = useContext(UserContext); // Get the logged-in user
 
   useEffect(() => {
+    const token = localStorage.getItem("token");
+    if (!token) return;
+    const socket = io(WS_URL, { transports: ["websocket"], auth: { token } });
     socket.on("personal-alert", (alertData) => {
-      // ONLY show the notification if this alert belongs to the logged-in user!
-      if (user && user._id === alertData.userId) {
+      if (user) {
         toast.info(`${alertData.title}: ${alertData.message}`, {
           position: "top-right",
           autoClose: 8000,
@@ -22,7 +21,10 @@ const NotificationListener = () => {
       }
     });
 
-    return () => socket.off("personal-alert");
+    return () => {
+      socket.off("personal-alert");
+      socket.disconnect();
+    };
   }, [user]);
 
   return null; // This component doesn't render anything visible, it just listens!

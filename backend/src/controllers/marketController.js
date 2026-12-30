@@ -1,5 +1,6 @@
 const YahooFinance = require("yahoo-finance2").default;
 const yahooFinance = new YahooFinance();
+const mongoose = require("mongoose");
 
 const OrdersModel = require("../models/OrdersModel");
 const HoldingsModel = require("../models/HoldingsModel");
@@ -51,12 +52,17 @@ const BASE_SYMBOLS = [
 let dynamicSymbols = [];
 let marketData = [];
 
+const toYahooSymbol = (symbol) => (symbol.startsWith("^") || symbol.includes(".")) ? symbol : `${symbol}.NS`;
+
 // Helper to start tracking a new symbol immediately
 const addSymbolToTracking = (symbol) => {
-  if (!BASE_SYMBOLS.includes(symbol) && !dynamicSymbols.includes(symbol)) {
+  if (BASE_SYMBOLS.includes(symbol) || dynamicSymbols.includes(symbol)) return true;
+  if (dynamicSymbols.length >= 500) return false;
+  {
     dynamicSymbols.push(symbol);
     console.log(`📡 Started tracking: ${symbol}`);
   }
+  return true;
 };
 
 module.exports.getMarketPrice = (symbol) => {
@@ -76,9 +82,11 @@ module.exports.getUserWatchlist = async (req, res) => {
 
     // Map user's saved symbols to the latest market data
     const userWatchlist = user.watchlist.map(symbol => {
-      const stockData = marketData.find(d => d.name === symbol);
+      const fullSymbol = symbol.includes(".") ? symbol : `${symbol}.NS`;
+      const stockData = marketData.find(d => d.symbol === fullSymbol || d.name === symbol);
       return stockData || { 
-        name: symbol, 
+        name: fullSymbol.endsWith(".BO") ? fullSymbol : fullSymbol.replace(".NS", ""),
+        symbol: fullSymbol,
         price: 0, 
         percent: "0.00%", 
         isDown: false, 
@@ -98,22 +106,30 @@ module.exports.addToWatchlist = async (req, res) => {
     const { symbol } = req.body;
     const userId = req.user.id;
 
-    if (!symbol) return res.status(400).json({ message: "Symbol is required" });
+    if (typeof symbol !== "string" || !symbol.trim()) return res.status(400).json({ message: "Symbol is required" });
+    const normalizedSymbol = symbol.trim().toUpperCase().includes(".")
+      ? symbol.trim().toUpperCase()
+      : `${symbol.trim().toUpperCase()}.NS`;
+    if (!/^[A-Z0-9^&.-]+\.(NS|BO)$/.test(normalizedSymbol)) {
+      return res.status(400).json({ message: "Invalid stock symbol" });
+    }
 
     const user = await UserModel.findById(userId);
+    if (!user) return res.status(404).json({ message: "User not found" });
+    if (user.watchlist.length >= 50) return res.status(400).json({ message: "Watchlist limit reached" });
 
     // Prevent Duplicates
-    if (user.watchlist.includes(symbol)) {
+    if (user.watchlist.includes(normalizedSymbol)) {
       return res.status(400).json({ message: "Stock already in watchlist" });
     }
 
-    user.watchlist.push(symbol);
+    if (!addSymbolToTracking(normalizedSymbol)) {
+      return res.status(503).json({ message: "Market tracking is full; try again later" });
+    }
+    user.watchlist.push(normalizedSymbol);
     await user.save();
 
-    const fullSymbol = (symbol.includes(".") || symbol.startsWith("^")) ? symbol : `${symbol}.NS`;
-    addSymbolToTracking(fullSymbol);
-
-    res.json({ message: `${symbol} added to watchlist`, watchlist: user.watchlist });
+    res.json({ message: `${normalizedSymbol} added to watchlist`, watchlist: user.watchlist });
   } catch (error) {
     console.error("Add Watchlist Error:", error);
     res.status(500).json({ message: "Failed to add stock" });
@@ -125,15 +141,31 @@ module.exports.removeFromWatchlist = async (req, res) => {
   try {
     const { symbol } = req.body;
     const userId = req.user.id;
+    if (typeof symbol !== "string" || !symbol.trim()) return res.status(400).json({ message: "Symbol is required" });
+    const normalizedSymbol = symbol.trim().toUpperCase().includes(".")
+      ? symbol.trim().toUpperCase()
+      : `${symbol.trim().toUpperCase()}.NS`;
 
     const user = await UserModel.findById(userId);
+    if (!user) return res.status(404).json({ message: "User not found" });
     
     // Filter out the symbol to remove it
-    user.watchlist = user.watchlist.filter(s => s !== symbol);
+    user.watchlist = user.watchlist.filter(s => s !== normalizedSymbol);
     
     await user.save();
 
-    res.json({ message: `${symbol} removed from watchlist`, watchlist: user.watchlist });
+    if (!BASE_SYMBOLS.includes(normalizedSymbol)) {
+      const marketName = normalizedSymbol.endsWith(".BO") ? normalizedSymbol : normalizedSymbol.replace(".NS", "");
+      const [stillWatched, hasHolding, hasPendingOrder] = await Promise.all([
+        UserModel.exists({ watchlist: normalizedSymbol }),
+        HoldingsModel.exists({ name: marketName }),
+        OrdersModel.exists({ name: marketName, status: { $in: ["Pending", "Processing"] } }),
+      ]);
+      if (!stillWatched && !hasHolding && !hasPendingOrder) {
+        dynamicSymbols = dynamicSymbols.filter((item) => item !== normalizedSymbol);
+      }
+    }
+    res.json({ message: `${normalizedSymbol} removed from watchlist`, watchlist: user.watchlist });
   } catch (error) {
     console.error("Remove Watchlist Error:", error);
     res.status(500).json({ message: "Failed to remove stock" });
@@ -162,8 +194,6 @@ module.exports.searchStocks = async (req, res) => {
     if (validQuotes.length === 0) return res.json([]);
 
     const symbolsToFetch = [...new Set(validQuotes.map((q) => q.symbol))].slice(0, 8);
-    symbolsToFetch.forEach((sym) => addSymbolToTracking(sym)); 
-
     const quotePromises = symbolsToFetch.map((sym) => yahooFinance.quote(sym).catch(() => null));
     const liveDataRaw = await Promise.all(quotePromises);
     const liveData = liveDataRaw.filter((quote) => quote !== null);
@@ -171,7 +201,8 @@ module.exports.searchStocks = async (req, res) => {
     const formattedData = liveData.map((stock) => {
       const change = stock.regularMarketChangePercent || 0;
       return {
-        name: stock.symbol.replace(".NS", "").replace(".BO", ""),
+        name: stock.symbol.endsWith(".BO") ? stock.symbol : stock.symbol.replace(".NS", ""),
+        symbol: stock.symbol,
         price: stock.regularMarketPrice || 0,
         percent: `${change > 0 ? "+" : ""}${change.toFixed(2)}%`,
         isDown: change < 0,
@@ -187,31 +218,52 @@ module.exports.searchStocks = async (req, res) => {
 };
 
 module.exports.startMarketEngine = (io) => {
+  let isFetchingMarketData = false;
   const fetchMarketData = async () => {
+    if (isFetchingMarketData) return;
+    isFetchingMarketData = true;
     try {
       const allSymbolsToFetch = [...new Set([...BASE_SYMBOLS, ...dynamicSymbols])];
       const results = await yahooFinance.quote(allSymbolsToFetch);
 
-      marketData = results.map((stock) => {
+      marketData = results
+        .filter((stock) => stock && typeof stock.symbol === "string" && Number.isFinite(stock.regularMarketPrice) && stock.regularMarketPrice > 0)
+        .map((stock) => {
         const change = stock.regularMarketChangePercent || 0;
         return {
-          name: stock.symbol.replace(".NS", "").replace(".BO", ""),
+          name: stock.symbol.endsWith(".BO") ? stock.symbol : stock.symbol.replace(".NS", ""),
+          symbol: stock.symbol,
           price: stock.regularMarketPrice,
           percent: `${change > 0 ? "+" : ""}${change.toFixed(2)}%`,
           isDown: change < 0,
           exchange: stock.symbol.endsWith(".BO") ? "BSE" : "NSE",
         };
-      });
+        });
 
       io.emit("market-data", marketData);
       await processPendingOrders(marketData, io);
     } catch (error) {
       console.error("Market Engine Error:", error.message);
+    } finally {
+      isFetchingMarketData = false;
     }
   };
 
-  fetchMarketData();
-  setInterval(fetchMarketData, 5000); 
+  Promise.all([
+    UserModel.distinct("watchlist"),
+    HoldingsModel.distinct("name"),
+    OrdersModel.distinct("name", { status: { $in: ["Pending", "Processing"] } }),
+  ])
+    .then(async ([watchlistSymbols, holdingSymbols, orderSymbols]) => {
+      [...new Set([...watchlistSymbols, ...holdingSymbols, ...orderSymbols])]
+        .forEach((symbol) => addSymbolToTracking(toYahooSymbol(symbol)));
+      return OrdersModel.updateMany({ status: "Processing" }, { $set: { status: "Pending" } });
+    })
+    .then(() => {
+      fetchMarketData();
+      setInterval(fetchMarketData, 5000);
+    })
+    .catch((error) => console.error("Market engine startup failed:", error.message));
 };
 
 const processPendingOrders = async (currentMarketData, io) => {
@@ -219,119 +271,101 @@ const processPendingOrders = async (currentMarketData, io) => {
     const pendingOrders = await OrdersModel.find({ status: "Pending" });
 
     await Promise.all(
-      pendingOrders.map(async (order) => {
-        const stock = currentMarketData.find((s) => s.name === order.name);
-        if (!stock) return;
+      pendingOrders.map(async (pendingOrder) => {
+        const order = await OrdersModel.findOneAndUpdate(
+          { _id: pendingOrder._id, status: "Pending" },
+          { $set: { status: "Processing" } },
+          { returnDocument: "after" }
+        );
+        if (!order) return;
 
-        let executed = false;
-        
-        /// --- GTT Logic ---
-        if (order.orderType === "GTT" && !order.isTriggered) {
-          if (
-            (order.mode === "BUY" && stock.price <= order.triggerPrice) ||
-            (order.mode === "SELL" && stock.price >= order.triggerPrice)
-          ) {
-            order.isTriggered = true;
-            await order.save();
-            
-            // 1. Emit a real-time alert via WebSockets (In-App Popup)
-            if (io) {
-               io.emit("personal-alert", {
-                  userId: order.userId.toString(), 
-                  title: "GTT Triggered 🎯",
-                  message: `Your ${order.mode} order for ${order.qty} shares of ${order.name} executed at ₹${stock.price}!`
-               });
+        let session;
+        let triggerPrice;
+        let updatedOrder;
+        let updatedBalance;
+        try {
+          session = await mongoose.startSession();
+          await session.withTransaction(async () => {
+            const stock = currentMarketData.find((item) => item.name === order.name);
+            if (!stock) {
+              order.status = "Pending";
+              await order.save({ session });
+              return;
             }
 
-            // 2. [NEW] Fire off the Telegram Alert to their phone!
-            try {
-              const user = await UserModel.findById(order.userId);
-              // Only send if the user has linked their Telegram account
-              if (user && user.telegramChatId) {
-                const message = `🎯 <b>Swayam Capital GTT Alert</b>\n\nYour <b>${order.mode}</b> order for ${order.qty} shares of <b>${order.name}</b> has been triggered at ₹${stock.price}!\n\nIt is now executing on the live market.`;
-                sendTelegramAlert(user.telegramChatId, message);
+            if (order.orderType === "GTT" && !order.isTriggered) {
+              const triggered = (order.mode === "BUY" && stock.price <= order.triggerPrice) ||
+                (order.mode === "SELL" && stock.price >= order.triggerPrice);
+              if (triggered) {
+                order.isTriggered = true;
+                triggerPrice = stock.price;
               }
-            } catch (err) {
-              console.log("❌ Failed to trigger Telegram alert.");
+              order.status = "Pending";
+              await order.save({ session });
+              return;
             }
-          
-          }
-          return;
-        }
 
-        // --- BUY Limit Order Logic ---
-        if (order.mode === "BUY" && stock.price <= order.price) {
-          const totalCost = order.qty * order.price;
-          
-          // 1. Verify user still has enough funds before executing
-          const user = await UserModel.findById(order.userId);
-          if (!user || user.walletBalance < totalCost) {
-            order.status = "Rejected"; // Not enough money!
-            await order.save();
-            return;
-          }
+            let executed = false;
+            if (order.mode === "BUY" && stock.price <= order.price) {
+              const executionCost = order.qty * stock.price;
+              const user = order.reservedAmount > 0
+                ? await UserModel.findByIdAndUpdate(
+                    order.userId,
+                    { $inc: { walletBalance: order.reservedAmount - executionCost } },
+                    { returnDocument: "after", session }
+                  )
+                : await UserModel.findOneAndUpdate(
+                    { _id: order.userId, walletBalance: { $gte: executionCost } },
+                    { $inc: { walletBalance: -executionCost } },
+                    { returnDocument: "after", session }
+                  );
+              if (!user) {
+                order.status = "Rejected";
+                await order.save({ session });
+                updatedOrder = order.toObject();
+                return;
+              }
+              updatedBalance = user.walletBalance;
 
-          // 2. Deduct money from wallet
-          user.walletBalance -= totalCost;
-          await user.save();
+              const holding = await HoldingsModel.findOne({ name: order.name, userId: order.userId }).session(session);
+              if (holding) {
+                const totalQty = holding.qty + order.qty;
+                holding.avg = ((holding.qty * holding.avg) + executionCost) / totalQty;
+                holding.qty = totalQty;
+                await holding.save({ session });
+              } else {
+                await HoldingsModel.create([{
+                  userId: order.userId, name: order.name, qty: order.qty,
+                  avg: stock.price, price: stock.price, net: "0.00%", day: "0.00%", isLoss: false,
+                }], { session });
+              }
+              executed = true;
+            } else if (order.mode === "SELL" && stock.price >= order.price) {
+              await UserModel.findByIdAndUpdate(
+                order.userId,
+                { $inc: { walletBalance: order.qty * stock.price } },
+                { session }
+              );
+              executed = true;
+            }
 
-          // 3. Add to Holdings
-          const existingHolding = await HoldingsModel.findOne({ name: order.name, userId: order.userId });
-
-          if (existingHolding) {
-            let totalOldCost = existingHolding.qty * existingHolding.avg;
-            let newTotalQty = existingHolding.qty + order.qty;
-            let newAvgPrice = (totalOldCost + totalCost) / newTotalQty;
-
-            existingHolding.qty = newTotalQty;
-            existingHolding.avg = newAvgPrice;
-            await existingHolding.save();
-          } else {
-            await HoldingsModel.create({
-              userId: order.userId,
-              name: order.name,
-              qty: order.qty,
-              avg: order.price,
-              price: stock.price,
-              net: "0.00%",
-              day: "0.00%",
-              isLoss: false,
-            });
-          }
-          executed = true;
-
-        // --- SELL Limit Order Logic ---
-        } else if (order.mode === "SELL" && stock.price >= order.price) {
-          
-          // 1. Verify user still actually owns the stock
-          const existingHolding = await HoldingsModel.findOne({ name: order.name, userId: order.userId });
-          if (!existingHolding || existingHolding.qty < order.qty) {
-            order.status = "Rejected"; // User doesn't own enough shares!
-            await order.save();
-            return;
-          }
-
-          // 2. Deduct stock from Holdings
-          if (existingHolding.qty === order.qty) {
-            await HoldingsModel.deleteOne({ _id: existingHolding._id }); // Sold all shares
-          } else {
-            existingHolding.qty -= order.qty; // Sold some shares
-            await existingHolding.save();
-          }
-
-          // 3. Add money to Wallet
-          await UserModel.findByIdAndUpdate(order.userId, { 
-            $inc: { walletBalance: order.qty * order.price } 
+            order.status = executed ? "Executed" : "Pending";
+            await order.save({ session });
+            if (executed) updatedOrder = { ...order.toObject(), newBalance: updatedBalance };
           });
-          
-          executed = true;
-        }
 
-        // --- Finalize Execution ---
-        if (executed) {
-          order.status = "Executed";
-          await order.save();
-          if (io) io.emit("order-executed", order); // Tell the frontend to update UI!
+          if (triggerPrice !== undefined) {
+            const user = await UserModel.findById(order.userId);
+            const message = `Your ${order.mode} order for ${order.qty} shares of ${order.name} was triggered at ₹${triggerPrice}.`;
+            io?.to(`user:${order.userId.toString()}`).emit("personal-alert", { title: "GTT Triggered 🎯", message });
+            if (user?.telegramChatId) sendTelegramAlert(user.telegramChatId, `🎯 <b>Swayam Capital GTT Alert</b>\n\n${message}`);
+          }
+          if (updatedOrder) io?.to(`user:${order.userId.toString()}`).emit("order-updated", updatedOrder);
+        } catch (error) {
+          console.error("Pending order processing failed:", error);
+          await OrdersModel.updateOne({ _id: order._id, status: "Processing" }, { $set: { status: "Pending" } });
+        } finally {
+          if (session) await session.endSession();
         }
       })
     );

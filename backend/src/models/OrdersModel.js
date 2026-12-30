@@ -10,7 +10,9 @@ const OrdersSchema = new mongoose.Schema({
     // NEW FIELDS FOR GTT
     orderType: { type: String, default: "LIMIT" }, // "LIMIT" or "GTT"
     triggerPrice: { type: Number },               // The activation price
-    isTriggered: { type: Boolean, default: false } // Has the trigger been hit?
+    isTriggered: { type: Boolean, default: false }, // Has the trigger been hit?
+    reservedAvg: { type: Number },
+    reservedAmount: { type: Number },
 }, { timestamps: true });
 
 OrdersSchema.index({ status: 1 });

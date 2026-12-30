@@ -2,39 +2,90 @@ import React, { useState, useEffect, useContext } from "react";
 import axios from "axios";
 import { toast } from "react-toastify";
 import { API_URL } from "../config";
-import { UserContext } from "../context/UserContext";
+import { UserContext } from "../context/UserContextValue";
 import FundsWindow from "../components/FundsWindow"; 
+
+const RowItem = ({ label, value, isBlue }) => (
+  <div style={{ display: "flex", justifyContent: "space-between", padding: "15px 0", borderBottom: "1px solid #2b2b2b", fontSize: "13px" }}>
+    <span style={{ color: "#888" }}>{label}</span>
+    <span style={{ color: isBlue ? "#4184f3" : "#cecece", fontWeight: isBlue ? "500" : "400" }}>{value}</span>
+  </div>
+);
+
+let razorpayLoadPromise;
+const loadRazorpay = () => {
+  if (window.Razorpay) return Promise.resolve();
+  if (!razorpayLoadPromise) {
+    razorpayLoadPromise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "https://checkout.razorpay.com/v1/checkout.js";
+      script.onload = () => window.Razorpay ? resolve() : reject(new Error("Razorpay SDK did not initialize"));
+      script.onerror = () => reject(new Error("Could not load Razorpay Checkout"));
+      document.body.appendChild(script);
+    }).catch((error) => {
+      razorpayLoadPromise = undefined;
+      throw error;
+    });
+  }
+  return razorpayLoadPromise;
+};
 
 const Funds = () => {
   const { user, updateBalance } = useContext(UserContext);
   const [transactions, setTransactions] = useState([]);
   const [isWindowOpen, setIsWindowOpen] = useState(false);
   const [windowType, setWindowType] = useState("deposit");
-
-  // 🔑 REPLACE WITH YOUR RAZORPAY TEST KEY ID
-  const RAZORPAY_KEY_ID = "rzp_test_SGCEttXCwiSkkg"; 
-
-  useEffect(() => {
-    fetchTransactions();
-    // Load Razorpay SDK
-    const script = document.createElement("script");
-    script.src = "https://checkout.razorpay.com/v1/checkout.js";
-    script.async = true;
-    document.body.appendChild(script);
-  }, [user.walletBalance]); 
-
-  const fetchTransactions = async () => {
+  const [pendingPayment, setPendingPayment] = useState(() => {
     try {
-        const token = localStorage.getItem("token");
-        // Updated endpoint to payment route
-        const res = await axios.get(`${API_URL}/payment/transactions`, {
-            headers: { Authorization: `Bearer ${token}` }
-        });
-        setTransactions(res.data);
-    } catch (err) {
-        console.error("Failed to load transactions");
+      return JSON.parse(sessionStorage.getItem("pendingPaymentVerification") || "null");
+    } catch {
+      return null;
+    }
+  });
+
+  const RAZORPAY_KEY_ID = import.meta.env.VITE_RAZORPAY_KEY_ID;
+
+  async function fetchTransactions() {
+    try {
+      const token = localStorage.getItem("token");
+      const res = await axios.get(`${API_URL}/payment/transactions`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      setTransactions(res.data);
+    } catch {
+      console.error("Failed to load transactions");
+    }
+  }
+
+  const verifyDeposit = async (payment) => {
+    setPendingPayment(payment);
+    sessionStorage.setItem("pendingPaymentVerification", JSON.stringify(payment));
+    try {
+      const verifyRes = await axios.post(`${API_URL}/payment/verify-payment`, {
+        razorpay_order_id: payment.razorpay_order_id,
+        razorpay_payment_id: payment.razorpay_payment_id,
+        razorpay_signature: payment.razorpay_signature,
+      }, {
+        headers: { Authorization: `Bearer ${localStorage.getItem("token")}` }
+      });
+      updateBalance(verifyRes.data.newBalance);
+      toast.success(`Successfully added ₹${payment.amount}`);
+      sessionStorage.removeItem("pendingPaymentVerification");
+      setPendingPayment(null);
+      setIsWindowOpen(false);
+      fetchTransactions();
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Payment verification failed. You can retry it here.");
     }
   };
+
+  useEffect(() => {
+    const token = localStorage.getItem("token");
+    axios.get(`${API_URL}/payment/transactions`, {
+      headers: { Authorization: `Bearer ${token}` }
+    }).then((res) => setTransactions(res.data))
+      .catch(() => console.error("Failed to load transactions"));
+  }, [user.walletBalance]);
 
   const openModal = (type) => {
     setWindowType(type);
@@ -64,7 +115,12 @@ const Funds = () => {
 
     // --- CASE 2: DEPOSIT (Razorpay Flow) ---
     if (type === "deposit") {
+      if (!RAZORPAY_KEY_ID) {
+        toast.error("Payments are not configured on this deployment");
+        return;
+      }
       try {
+        await loadRazorpay();
         // 1. Create Order
         const { data: order } = await axios.post(`${API_URL}/payment/create-order`, 
           { amount }, 
@@ -80,24 +136,7 @@ const Funds = () => {
           description: "Add Funds to Wallet",
           order_id: order.id,
           handler: async function (response) {
-            // 3. Verify Payment on Success
-            try {
-              const verifyRes = await axios.post(`${API_URL}/payment/verify-payment`, {
-                  razorpay_order_id: response.razorpay_order_id,
-                  razorpay_payment_id: response.razorpay_payment_id,
-                  razorpay_signature: response.razorpay_signature,
-                  amount: amount
-                },
-                { headers: { Authorization: `Bearer ${token}` } }
-              );
-              
-              updateBalance(verifyRes.data.newBalance);
-              toast.success(`Successfully added ₹${amount}`);
-              setIsWindowOpen(false);
-              fetchTransactions();
-            } catch (err) {
-              toast.error("Payment Verification Failed");
-            }
+            await verifyDeposit({ ...response, amount });
           },
           prefill: {
             name: user.username || "User",
@@ -117,13 +156,6 @@ const Funds = () => {
     }
   };
 
-  const RowItem = ({ label, value, isBlue }) => (
-    <div style={{ display: "flex", justifyContent: "space-between", padding: "15px 0", borderBottom: "1px solid #2b2b2b", fontSize: "13px" }}>
-      <span style={{ color: "#888" }}>{label}</span>
-      <span style={{ color: isBlue ? "#4184f3" : "#cecece", fontWeight: isBlue ? "500" : "400" }}>{value}</span>
-    </div>
-  );
-
   return (
     <div style={{ padding: "30px 40px", maxWidth: "1200px", margin: "0 auto" }}>
       
@@ -133,6 +165,13 @@ const Funds = () => {
             closeWindow={() => setIsWindowOpen(false)} 
             handleTransaction={handleTransaction} 
         />
+      )}
+
+      {pendingPayment && (
+        <div role="alert" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "16px", marginBottom: "20px", padding: "14px 18px", border: "1px solid #ff9800", borderRadius: "4px", color: "#cecece" }}>
+          <span>We couldn’t confirm your ₹{pendingPayment.amount} deposit yet. Retry verification to update your wallet.</span>
+          <button type="button" onClick={() => verifyDeposit(pendingPayment)} style={{ background: "#ff9800", color: "#111", border: 0, borderRadius: "3px", padding: "8px 12px", cursor: "pointer" }}>Retry verification</button>
+        </div>
       )}
 
       {/* Top Header */}
@@ -168,7 +207,7 @@ const Funds = () => {
           <RowItem label="Used margin" value={Number(user.usedMargin || 0).toLocaleString('en-IN', {minimumFractionDigits: 2})} />
           <RowItem label="Available cash" value={Number(user.walletBalance).toLocaleString('en-IN', {minimumFractionDigits: 2})} />
           <div style={{ height: "20px" }}></div>
-          <RowItem label="Opening balance" value={Number(user.walletBalance + (user.usedMargin || 0)).toLocaleString('en-IN', {minimumFractionDigits: 2})} />
+          <RowItem label="Opening balance" value={Number(user.walletBalance + (user.usedMargin || 0) + (user.reservedFunds || 0)).toLocaleString('en-IN', {minimumFractionDigits: 2})} />
         </div>
 
         {/* Commodity Column */}

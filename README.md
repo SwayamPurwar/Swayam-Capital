@@ -83,7 +83,7 @@ swayam-capital/
 
 ### Prerequisites
 - Node.js 18+ and npm
-- MongoDB instance (Local or Atlas)
+- MongoDB replica set (Atlas or a local replica-set-enabled instance; transactions are used for wallet and order updates)
 
 ### Installation
 
@@ -139,6 +139,7 @@ Create `.env` files in both the backend and frontend directories based on the ta
 |---|---|---|
 | VITE_API_URL | Backend API Base URL | ✅ |
 | VITE_WS_URL | WebSocket Server URL | ✅ |
+| VITE_RAZORPAY_KEY_ID | Razorpay Checkout key ID for the selected test/live environment | ✅ |
 
 
 ## 🔌 Core API Routes

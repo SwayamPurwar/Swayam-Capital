@@ -4,7 +4,7 @@ import axios from "axios";
 import { toast } from "react-toastify";
 import "./Auth.css";
 import { API_URL } from "../config";
-import { UserContext } from "../context/UserContext";
+import { UserContext } from "../context/UserContextValue";
 import Logo from "../components/Logo";
 
 const Signup = () => {

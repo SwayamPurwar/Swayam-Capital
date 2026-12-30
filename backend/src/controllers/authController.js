@@ -3,6 +3,7 @@ const TempUser = require("../models/TempUserModel");
 const jwt = require("jsonwebtoken");
 const twilio = require("twilio");
 const bcrypt = require("bcryptjs"); // Used for checking passwords securely
+const crypto = require("crypto");
 
 // ==========================================
 // TWILIO INITIALIZATION
@@ -42,8 +43,13 @@ async function sendEmailBrevo(toEmail, subject, textContent, htmlContent) {
     console.log(`✅ Email sent to ${toEmail} via Brevo`);
   } catch (error) {
     console.error("❌ Email failed:", error.message);
+    throw error;
   }
 }
+
+const escapeHtml = (value) => value.replace(/[&<>"']/g, (character) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+}[character]));
 
 // ==========================================
 // 1. SIGNUP (Creates TempUser and sends OTP)
@@ -51,30 +57,42 @@ async function sendEmailBrevo(toEmail, subject, textContent, htmlContent) {
 module.exports.signup = async (req, res) => {
   try {
     const { email, password, name, phone } = req.body;
+    const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+    const normalizedName = typeof name === "string" ? name.trim() : "";
+    const normalizedPhone = typeof phone === "string" ? phone.trim() : "";
+    if (
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail) ||
+      typeof password !== "string" || password.length < 8 ||
+      !normalizedName ||
+      !/^\d{10}$/.test(normalizedPhone)
+    ) {
+      return res.status(400).json({ message: "Enter a valid name, email, 10-digit phone number, and password of at least 8 characters." });
+    }
     
     // Check if user already exists in Permanent DB
-    const existingUser = await UserModel.findOne({ $or: [{ email }, { phone }] });
+    const existingUser = await UserModel.findOne({ $or: [{ email: normalizedEmail }, { phone: normalizedPhone }] });
     if (existingUser) return res.status(400).json({ message: "Account already exists." });
+    const existingPendingPhone = await TempUser.exists({ phone: normalizedPhone, email: { $ne: normalizedEmail } });
+    if (existingPendingPhone) return res.status(409).json({ message: "A signup is already pending for this phone number." });
 
     // Generate 6-digit OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const passwordHash = await bcrypt.hash(password, 10);
 
     // Save user details + plain text password to Temp DB 
     // (Password will be hashed later in verifyOtp before saving to Permanent DB)
     await TempUser.findOneAndUpdate(
-      { email }, 
-      { email, password, name, phone, otp, createdAt: Date.now() }, 
+      { email: normalizedEmail },
+      { email: normalizedEmail, password: passwordHash, passwordIsHashed: true, name: normalizedName, phone: normalizedPhone, otp, otpExpiry: new Date(Date.now() + 10 * 60 * 1000), createdAt: Date.now() },
       { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
     );
 
-    console.log(`\n🔑 [SIGNUP] OTP FOR ${name}: ${otp}\n`);
-
     // Send Email via Brevo
-    sendEmailBrevo(
-        email, 
+    await sendEmailBrevo(
+        normalizedEmail,
         'Verify your Swayam Capital Account', 
-        `Hello ${name}, your signup OTP is: ${otp}`,
-        `<p>Hello ${name}, your signup OTP is: <strong>${otp}</strong></p>`
+        `Hello ${normalizedName}, your signup OTP is: ${otp}`,
+        `<p>Hello ${escapeHtml(normalizedName)}, your signup OTP is: <strong>${otp}</strong></p>`
     );
 
     // Send SMS via Twilio
@@ -82,7 +100,7 @@ module.exports.signup = async (req, res) => {
       twilioClient.messages.create({
           body: `Swayam Capital Signup OTP: ${otp}`,
           from: process.env.TWILIO_PHONE_NUMBER,
-          to: `+91${phone}`
+          to: `+91${normalizedPhone}`
       }).then(() => console.log(`✅ SMS sent to ${phone}`))
         .catch(() => console.log("❌ SMS failed."));
     }
@@ -90,6 +108,9 @@ module.exports.signup = async (req, res) => {
     res.status(201).json({ message: "OTP sent! Check your email." });
 
   } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({ message: "An account or signup is already using this email or phone number." });
+    }
     console.error(error);
     res.status(500).json({ message: "Signup failed", error: error.message });
   }
@@ -101,28 +122,32 @@ module.exports.signup = async (req, res) => {
 module.exports.verifyOtp = async (req, res) => {
   try {
     const { identifier, otp } = req.body;
+    const normalizedIdentifier = typeof identifier === "string" ? identifier.trim() : "";
+    const lookupIdentifier = normalizedIdentifier.includes("@") ? normalizedIdentifier.toLowerCase() : normalizedIdentifier;
 
     // Find the temporary user
     const tempUser = await TempUser.findOne({
-      $or: [{ email: identifier }, { phone: identifier }]
+      $or: [{ email: lookupIdentifier }, { phone: lookupIdentifier }]
     });
 
-    if (tempUser) {
+    if (tempUser && tempUser.otpExpiry && tempUser.otpExpiry.getTime() > Date.now()) {
       // Check if OTP matches
       if (tempUser.otp === otp) {
         
         // HASH THE PASSWORD BEFORE SAVING TO PERMANENT DB
-        const salt = await bcrypt.genSalt(10);
-        const hashedPassword = await bcrypt.hash(tempUser.password, salt);
+        const passwordHash = tempUser.passwordIsHashed
+          ? tempUser.password
+          : await bcrypt.hash(tempUser.password, 10);
 
         // Move to Permanent Database
         const newUser = new UserModel({
           email: tempUser.email,
-          password: hashedPassword, // Save the encrypted password
+          password: passwordHash,
           name: tempUser.name,
           phone: tempUser.phone,
           walletBalance: 100000 
         });
+        newUser.$locals.passwordIsHashed = true;
         
         await newUser.save();
         await TempUser.deleteOne({ _id: tempUser._id });
@@ -154,10 +179,12 @@ module.exports.verifyOtp = async (req, res) => {
 module.exports.login = async (req, res) => {
   try {
     const { identifier, password } = req.body; 
+    const normalizedIdentifier = typeof identifier === "string" ? identifier.trim() : "";
+    const lookupIdentifier = normalizedIdentifier.includes("@") ? normalizedIdentifier.toLowerCase() : normalizedIdentifier;
     
     // Find user by Email OR Phone
     const user = await UserModel.findOne({
-      $or: [{ email: identifier }, { phone: identifier }]
+      $or: [{ email: lookupIdentifier }, { phone: lookupIdentifier }]
     });
 
     if (!user) return res.status(404).json({ message: "Account not found." });
@@ -186,11 +213,15 @@ module.exports.login = async (req, res) => {
 // HELPER: SEND LOGIN ALERT
 // ==========================================
 async function sendLoginAlert(user) {
-  const loginTime = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
-  sendEmailBrevo(
+  try {
+    const loginTime = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
+    await sendEmailBrevo(
       user.email, 
       '⚠️ Login Alert', 
       `New login detected at ${loginTime}.`,
       `<p>New login detected at ${loginTime}.</p>`
-  );
+    );
+  } catch (error) {
+    console.error("Login alert email failed:", error.message);
+  }
 }

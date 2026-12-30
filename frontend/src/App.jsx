@@ -17,7 +17,7 @@ import Funds from "./pages/Funds";
 import Account from "./pages/Account"; 
 import Login from "./pages/Login";
 import Signup from "./pages/Signup";
-import { UserContext } from "./context/UserContext";
+import { UserContext } from "./context/UserContextValue";
 
 function App() {
   const { isAuthenticated, loading } = useContext(UserContext);

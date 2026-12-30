@@ -11,6 +11,7 @@ const CandleStickChart = ({ uid, closeChart }) => {
   useEffect(() => {
     let topChart;
     let bottomChart;
+    let handleResize;
     
     // 1. Add a flag to track if the component is actually mounted
     let isMounted = true; 
@@ -109,7 +110,7 @@ const CandleStickChart = ({ uid, closeChart }) => {
         topChart.timeScale().fitContent();
         bottomChart.timeScale().fitContent();
 
-        const handleResize = () => {
+        handleResize = () => {
           if (topChartContainerRef.current && bottomChartContainerRef.current && topChart && bottomChart) {
             topChart.applyOptions({ width: topChartContainerRef.current.clientWidth });
             bottomChart.applyOptions({ width: bottomChartContainerRef.current.clientWidth });
@@ -128,7 +129,7 @@ const CandleStickChart = ({ uid, closeChart }) => {
     return () => {
       // 4. Mark component as unmounted so pending API calls don't draw charts
       isMounted = false; 
-      window.removeEventListener("resize", () => {});
+      if (handleResize) window.removeEventListener("resize", handleResize);
       if (topChart) topChart.remove();
       if (bottomChart) bottomChart.remove();
     };

@@ -1,8 +1,8 @@
 import React, { useContext, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { UserContext } from "../context/UserContext"; 
+import { UserContext } from "../context/UserContextValue";
 import { io } from "socket.io-client"; // Import socket
-import { API_URL } from "../config";
+import { WS_URL } from "../config";
 import "./TopBar.css";
 import Logo from "./Logo";
 
@@ -14,7 +14,7 @@ const TopBar = () => {
   });
 
   useEffect(() => {
-    const socket = io(API_URL);
+    const socket = io(WS_URL);
 
     socket.on("market-data", (data) => {
       const niftyData = data.find(s => s.name === "^NSEI");

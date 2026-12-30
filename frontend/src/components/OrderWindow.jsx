@@ -3,7 +3,7 @@ import axios from "axios";
 import { toast } from "react-toastify";
 import "./BuyActionWindow.css";
 import { API_URL } from "../config";
-import { UserContext } from "../context/UserContext";
+import { UserContext } from "../context/UserContextValue";
 
 const OrderWindow = ({ uid, currentPrice, closeWindow, mode }) => {
   const [qty, setQty] = useState(1);

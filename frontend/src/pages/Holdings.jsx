@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import axios from "axios";
-import { API_URL } from "../config";
+import { io } from "socket.io-client";
+import { API_URL, WS_URL } from "../config";
 import { useMarketData } from "../hooks/useMarketData"; 
 import "./Holdings.css";
 
@@ -8,17 +9,19 @@ const Holdings = () => {
   const [allHoldings, setAllHoldings] = useState([]);
   const { marketData } = useMarketData(); 
 
-  useEffect(() => {
+  const fetchHoldings = useCallback(() => {
     const token = localStorage.getItem("token");
-    axios.get(`${API_URL}/allHoldings`, { headers: { Authorization: `Bearer ${token}` } })
+    return axios.get(`${API_URL}/allHoldings`, { headers: { Authorization: `Bearer ${token}` } })
       .then((res) => setAllHoldings(res.data))
       .catch((err) => console.error("Error fetching holdings:", err));
   }, []);
 
-  // Calculate totals
-  let totalInvestment = 0;
-  let totalCurrentValue = 0;
-  let totalDayPnL = 0; // [NEW] Track Day's P&L
+  useEffect(() => {
+    fetchHoldings();
+    const socket = io(WS_URL, { auth: { token: localStorage.getItem("token") } });
+    socket.on("order-updated", fetchHoldings);
+    return () => socket.disconnect();
+  }, [fetchHoldings]);
 
   const tableData = allHoldings.map(stock => {
       const liveStock = marketData.find(d => d.name === stock.name);
@@ -38,10 +41,6 @@ const Holdings = () => {
       const pnl = curValue - invested;
       const pnlPct = invested > 0 ? (pnl / invested) * 100 : 0;
 
-      totalInvestment += invested;
-      totalCurrentValue += curValue;
-      totalDayPnL += dayPnL; // Add to total
-
       return {
           ...stock,
           currentPrice,
@@ -53,7 +52,15 @@ const Holdings = () => {
           dayChangePercentStr
       };
   });
-  
+  const { totalInvestment, totalCurrentValue, totalDayPnL } = tableData.reduce(
+    (totals, stock) => ({
+      totalInvestment: totals.totalInvestment + stock.invested,
+      totalCurrentValue: totals.totalCurrentValue + stock.curValue,
+      totalDayPnL: totals.totalDayPnL + stock.dayPnL,
+    }),
+    { totalInvestment: 0, totalCurrentValue: 0, totalDayPnL: 0 }
+  );
+
   const totalPnL = totalCurrentValue - totalInvestment;
   const pnlPercent = totalInvestment > 0 ? (totalPnL / totalInvestment) * 100 : 0;
   const isTotalProfit = totalPnL >= 0;

@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import axios from "axios";
-import { API_URL } from "../config";
+import { io } from "socket.io-client";
+import { API_URL, WS_URL } from "../config";
 import { useMarketData } from "../hooks/useMarketData"; // [NEW] Import Hook
 import "../pages/Holdings.css"; // Reuse the layout styles from Holdings
 
@@ -11,42 +12,55 @@ const Positions = () => {
   // [NEW] Use the shared hook for real-time data
   const { marketData } = useMarketData(); 
 
-  useEffect(() => {
+  const fetchPositions = useCallback(() => {
     const token = localStorage.getItem("token");
-    // In a real app, this would be a dedicated /positions endpoint. 
-    // We'll use holdings data here to simulate Net Positions.
-    axios.get(`${API_URL}/allHoldings`, { headers: { Authorization: `Bearer ${token}` } })
+    return axios.get(`${API_URL}/allHoldings`, { headers: { Authorization: `Bearer ${token}` } })
       .then((res) => setPositions(res.data))
       .catch((err) => console.error("Error fetching positions:", err));
   }, []);
 
-  // Calculate totals
-  let totalInvestment = 0;
-  let totalCurrentValue = 0;
-  
+  useEffect(() => {
+    fetchPositions();
+    const socket = io(WS_URL, { auth: { token: localStorage.getItem("token") } });
+    socket.on("order-updated", fetchPositions);
+    return () => socket.disconnect();
+  }, [fetchPositions]);
+
   // Prepare table data with live prices
   const tableData = positions.map(stock => {
     // Find live price from hook data, fallback to static saved price
     const liveStock = marketData.find(d => d.name === stock.name);
     const currentPrice = liveStock ? liveStock.price : stock.price;
+    const dayChangePercent = Number.parseFloat(liveStock?.percent ?? "0") || 0;
+    const previousClose = dayChangePercent > -100
+      ? currentPrice / (1 + dayChangePercent / 100)
+      : currentPrice;
     
     const invested = stock.avg * stock.qty;
     const curValue = currentPrice * stock.qty;
-    const pnl = curValue - invested;
-    const pnlPct = invested > 0 ? (pnl / invested) * 100 : 0;
-
-    totalInvestment += invested;
-    totalCurrentValue += curValue;
+    const netPnl = curValue - invested;
+    const dayPnl = (currentPrice - previousClose) * stock.qty;
+    const netPnlPct = invested > 0 ? (netPnl / invested) * 100 : 0;
 
     return {
         ...stock,
         currentPrice,
-        pnl,
-        pnlPct
+        netPnl,
+        netPnlPct,
+        dayPnl,
+        dayChangePercent
     };
   });
-  
-  const totalPnL = totalCurrentValue - totalInvestment;
+  const { totalInvestment, totalCurrentValue, totalDayPnL } = tableData.reduce(
+    (totals, stock) => ({
+      totalInvestment: totals.totalInvestment + stock.avg * stock.qty,
+      totalCurrentValue: totals.totalCurrentValue + stock.currentPrice * stock.qty,
+      totalDayPnL: totals.totalDayPnL + stock.dayPnl,
+    }),
+    { totalInvestment: 0, totalCurrentValue: 0, totalDayPnL: 0 }
+  );
+
+  const totalPnL = activeTab === "Day" ? totalDayPnL : totalCurrentValue - totalInvestment;
   const isTotalProfit = totalPnL >= 0;
 
   return (
@@ -83,7 +97,7 @@ const Positions = () => {
       {/* Real-time Summary */}
       <div className="holdings-top-summary" style={{ justifyContent: "flex-end", gap: "60px", borderBottom: "1px solid #2b2b2b", paddingBottom: "30px", marginBottom: "0" }}>
         <div className="summary-block" style={{ textAlign: "right" }}>
-          <p>Total P&L</p>
+          <p>{activeTab === "Day" ? "Day's P&L" : "Total P&L"}</p>
           <h2 className={isTotalProfit ? "profit" : "loss"} style={{ fontSize: "2rem" }}>
             {isTotalProfit ? "+" : ""}{totalPnL.toFixed(2)}
           </h2>
@@ -112,7 +126,9 @@ const Positions = () => {
             </thead>
             <tbody>
               {tableData.map((stock, index) => {
-                const profClass = stock.pnl >= 0 ? "profit" : "loss";
+                const pnl = activeTab === "Day" ? stock.dayPnl : stock.netPnl;
+                const change = activeTab === "Day" ? stock.dayChangePercent : stock.netPnlPct;
+                const profClass = pnl >= 0 ? "profit" : "loss";
 
                 return (
                   <tr key={index}>
@@ -125,8 +141,8 @@ const Positions = () => {
                     <td>{stock.qty}</td>
                     <td>{stock.avg.toFixed(2)}</td>
                     <td>{stock.currentPrice.toFixed(2)}</td>
-                    <td className={profClass} style={{ fontWeight: "500" }}>{stock.pnl.toFixed(2)}</td>
-                    <td className={profClass}>{stock.pnlPct.toFixed(2)}%</td>
+                    <td className={profClass} style={{ fontWeight: "500" }}>{pnl.toFixed(2)}</td>
+                    <td className={profClass}>{change.toFixed(2)}%</td>
                   </tr>
                 );
               })}

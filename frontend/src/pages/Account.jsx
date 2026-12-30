@@ -1,9 +1,16 @@
 import React, { useContext, useRef, useState } from "react";
-import { UserContext } from "../context/UserContext";
+import { UserContext } from "../context/UserContextValue";
 import { toast } from "react-toastify";
 import axios from "axios";
 import { API_URL } from "../config";
 import TelegramSettings from "../components/TelegramSettings";
+
+const InfoRow = ({ label, value, isBlue }) => (
+  <div style={{ display: "flex", marginBottom: "25px", fontSize: "13px" }}>
+    <div style={{ width: "40%", color: "#888" }}>{label}</div>
+    <div style={{ width: "60%", color: isBlue ? "#4184f3" : "#cecece", fontWeight: isBlue ? "500" : "400" }}>{value}</div>
+  </div>
+);
 
 const Account = () => {
   const { user, setUser, logout } = useContext(UserContext);
@@ -38,7 +45,7 @@ const Account = () => {
         localStorage.setItem("avatar", res.data.user.avatar);
         
         toast.success("Profile photo updated");
-      } catch (err) {
+      } catch {
         toast.error("Upload failed");
       }
     };
@@ -56,17 +63,10 @@ const Account = () => {
       setUser(prev => ({ ...prev, name: res.data.user.name, phone: res.data.user.phone }));
       setIsEditing(false);
       toast.success(res.data.message);
-    } catch (error) {
+    } catch {
       toast.error("Failed to update profile details");
     }
   };
-
-  const InfoRow = ({ label, value, isBlue }) => (
-     <div style={{ display: "flex", marginBottom: "25px", fontSize: "13px" }}>
-        <div style={{ width: "40%", color: "#888" }}>{label}</div>
-        <div style={{ width: "60%", color: isBlue ? "#4184f3" : "#cecece", fontWeight: isBlue ? "500" : "400" }}>{value}</div>
-     </div>
-  );
 
   const formattedName = user.name ? user.name : (user.email ? user.email.split('@')[0] : "User");
   

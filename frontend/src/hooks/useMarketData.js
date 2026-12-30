@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { io } from "socket.io-client";
-import { API_URL } from "../config";
+import { WS_URL } from "../config";
 
 // Singleton socket instance to prevent multiple connections
 let socket;
@@ -12,7 +12,7 @@ export const useMarketData = () => {
   useEffect(() => {
     // Initialize socket only once
     if (!socket) {
-      socket = io(API_URL, {
+      socket = io(WS_URL, {
         transports: ["websocket"], // Force websocket for better performance
         reconnection: true,
       });

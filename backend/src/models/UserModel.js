@@ -5,7 +5,7 @@ const UserSchema = new mongoose.Schema({
   email: { type: String, required: [true, "Email address is required"], unique: true },
   password: { type: String, required: [true, "Password is required"] }, // Kept for signup
   name: { type: String, required: [true, "Your name is required"] },
-  phone: { type: String, required: [true, "Phone number is required"] },
+  phone: { type: String, required: [true, "Phone number is required"], unique: true },
   walletBalance: { type: Number, default: 100000 },
   avatar: { type: String, default: "" },
   
@@ -25,11 +25,11 @@ const UserSchema = new mongoose.Schema({
     default: null
   },
 
-  createdAt: { type: Date, default: new Date() },
+  createdAt: { type: Date, default: Date.now },
 });
 
 UserSchema.pre("save", async function () {
-  if (!this.isModified("password")) return;
+  if (!this.isModified("password") || this.$locals.passwordIsHashed) return;
   const salt = await bcrypt.genSalt(10);
   this.password = await bcrypt.hash(this.password, salt);
 });

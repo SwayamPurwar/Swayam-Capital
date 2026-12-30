@@ -1,4 +1,5 @@
 const OrdersModel = require("../models/OrdersModel");
+const mongoose = require("mongoose");
 const HoldingsModel = require("../models/HoldingsModel");
 const UserModel = require("../models/UserModel");
 const { getMarketPrice } = require("./marketController");
@@ -15,17 +16,17 @@ const orderSchema = z.object({
 });
 
 module.exports.createNewOrder = async (req, res) => {
- 
+  let session;
   try {
     // 1. INPUT VALIDATION
     const validation = orderSchema.safeParse(req.body);
     if (!validation.success) {
-      return res.status(400).json({ message: validation.error.errors[0].message });
+      return res.status(400).json({ message: validation.error.issues[0].message });
     }
 
     const { name, qty, price, mode, triggerPrice, orderType } = validation.data;
     const userId = req.user.id;
-    const totalCost = qty * price;
+    const orderTypeValue = orderType || "LIMIT";
 
     // Get live price
     const livePrice = getMarketPrice(name);
@@ -36,99 +37,170 @@ module.exports.createNewOrder = async (req, res) => {
     if (mode === "BUY" && price < livePrice) isPending = true;
     if (mode === "SELL" && price > livePrice) isPending = true;
 
-    // 2. PROCESS BUY ORDER (Atomic Transaction Pattern)
-    if (mode === "BUY") {
-      const user = await UserModel.findOneAndUpdate(
-        { _id: userId, walletBalance: { $gte: totalCost } }, 
-        { $inc: { walletBalance: -totalCost } },             
-        { returnDocument: "after" } // [FIX] Updated                              
-      );
-
-      if (!user) {
-        return res.status(400).json({ message: "Insufficient funds" });
-      }
-
-      if (!isPending) {
-        const existingHolding = await HoldingsModel.findOne({ name, userId });
-        
-        if (existingHolding) {
-          const totalOldCost = existingHolding.qty * existingHolding.avg;
-          const newTotalQty = existingHolding.qty + qty;
-          const newAvgPrice = (totalOldCost + totalCost) / newTotalQty;
-
-          existingHolding.qty = newTotalQty;
-          existingHolding.avg = newAvgPrice;
-          await existingHolding.save();
-        } else {
-          await HoldingsModel.create({
-            userId, name, qty, avg: price, price: livePrice, 
-            net: "0.00%", day: "0.00%", isLoss: false
-          });
-        }
-      }
-      
-      const newOrder = await OrdersModel.create({
-  userId, name, qty, price, mode, 
-  status: "Pending", // GTT is always pending initially
-  orderType: orderType || "LIMIT",
-  triggerPrice: triggerPrice || 0
-});
-
-      return res.json({ message: "Buy order placed!", newOrder, newBalance: user.walletBalance });
-    } 
-    
-    // 3. PROCESS SELL ORDER
-    else if (mode === "SELL") {
-      const holding = await HoldingsModel.findOne({ name, userId });
-      
-      if (!holding || holding.qty < qty) {
-        return res.status(400).json({ message: "Insufficient shares to sell" });
-      }
-
-      if (holding.qty === qty) {
-        await HoldingsModel.deleteOne({ _id: holding._id });
-      } else {
-        holding.qty -= qty;
-        await holding.save();
-      }
-
-      if (!isPending) {
-        await UserModel.findByIdAndUpdate(userId, { $inc: { walletBalance: totalCost } });
-      }
-
-      const newOrder = await OrdersModel.create({
-        userId, name, qty, price, mode, status: isPending ? "Pending" : "Executed"
-      });
-
-      const updatedUser = await UserModel.findById(userId);
-      
-      return res.json({ message: "Sell order placed!", newOrder, newBalance: updatedUser.walletBalance });
+    const shouldPend = isPending || orderTypeValue === "GTT";
+    if (orderTypeValue === "GTT" && (!Number.isFinite(triggerPrice) || triggerPrice <= 0)) {
+      return res.status(400).json({ message: "GTT orders require a positive trigger price" });
     }
+
+    session = await mongoose.startSession();
+    let result;
+    await session.withTransaction(async () => {
+      let user = await UserModel.findById(userId).session(session);
+      if (!user) {
+        result = { status: 404, message: "User not found" };
+        return;
+      }
+
+      if (mode === "BUY") {
+        const reserveOrExecutionCost = qty * (shouldPend ? price : livePrice);
+        if (shouldPend) {
+          // Reserve the maximum order cost so multiple pending orders cannot
+          // each claim the same available wallet balance.
+          user = await UserModel.findOneAndUpdate(
+            { _id: userId, walletBalance: { $gte: reserveOrExecutionCost } },
+            { $inc: { walletBalance: -reserveOrExecutionCost } },
+            { returnDocument: "after", session }
+          );
+          if (!user) {
+            result = { status: 400, message: "Insufficient funds" };
+            return;
+          }
+        } else {
+          // Marketable limit orders execute immediately at the live price.
+          user = await UserModel.findOneAndUpdate(
+            { _id: userId, walletBalance: { $gte: reserveOrExecutionCost } },
+            { $inc: { walletBalance: -reserveOrExecutionCost } },
+            { returnDocument: "after", session }
+          );
+          if (!user) {
+            result = { status: 400, message: "Insufficient funds" };
+            return;
+          }
+
+          const holding = await HoldingsModel.findOne({ name, userId }).session(session);
+          if (holding) {
+            const totalQty = holding.qty + qty;
+            holding.avg = ((holding.qty * holding.avg) + reserveOrExecutionCost) / totalQty;
+            holding.qty = totalQty;
+            await holding.save({ session });
+          } else {
+            await HoldingsModel.create([{
+              userId, name, qty, avg: livePrice, price: livePrice,
+              net: "0.00%", day: "0.00%", isLoss: false,
+            }], { session });
+          }
+        }
+
+        const [newOrder] = await OrdersModel.create([{
+          userId, name, qty, price, mode,
+          status: shouldPend ? "Pending" : "Executed",
+          orderType: orderTypeValue,
+          triggerPrice: triggerPrice || 0,
+          ...(shouldPend ? { reservedAmount: reserveOrExecutionCost } : {}),
+        }], { session });
+        result = { newOrder, newBalance: user.walletBalance };
+        return;
+      }
+
+      const holding = await HoldingsModel.findOneAndUpdate(
+        { name, userId, qty: { $gte: qty } },
+        { $inc: { qty: -qty } },
+        { returnDocument: "after", session }
+      );
+      if (!holding) {
+        result = { status: 400, message: "Insufficient shares to sell" };
+        return;
+      }
+      if (holding.qty === 0) await HoldingsModel.deleteOne({ _id: holding._id }, { session });
+
+      if (!shouldPend) {
+        user = await UserModel.findByIdAndUpdate(
+          userId,
+          { $inc: { walletBalance: qty * livePrice } },
+          { returnDocument: "after", session }
+        );
+      }
+
+      const [newOrder] = await OrdersModel.create([{
+        userId, name, qty, price, mode,
+        status: shouldPend ? "Pending" : "Executed",
+        orderType: orderTypeValue,
+        triggerPrice: triggerPrice || 0,
+        reservedAvg: holding.avg,
+      }], { session });
+      result = { newOrder, newBalance: user.walletBalance };
+    });
+
+    if (result?.status) return res.status(result.status).json({ message: result.message });
+    if (result?.newOrder) {
+      req.app.get("io")?.to(`user:${userId}`).emit("order-updated", result.newOrder);
+    }
+    return res.json({ message: `${mode === "BUY" ? "Buy" : "Sell"} order placed!`, ...result });
 
   } catch (error) {
     console.error(error);
     res.status(500).json({ message: "Error processing order" });
+  } finally {
+    if (session) await session.endSession();
   }
 };
 
 // NEW: Cancel a pending order
 module.exports.cancelOrder = async (req, res) => {
+  let session;
   try {
+    session = await mongoose.startSession();
     const orderId = req.params.id;
-    
-    // Find the order and ensure it belongs to the logged-in user
-    const order = await OrdersModel.findOne({ _id: orderId, userId: req.user.id });
-    
-    if (!order) return res.status(404).json({ message: "Order not found" });
-    if (order.status !== "Pending") return res.status(400).json({ message: "Only pending orders can be cancelled." });
+    let order;
+    let result;
 
-    // Mark as Cancelled
-    order.status = "Cancelled";
-    await order.save();
-    
-    res.json({ message: "Order cancelled successfully" });
+    await session.withTransaction(async () => {
+      order = await OrdersModel.findOneAndUpdate(
+        { _id: orderId, userId: req.user.id, status: "Pending" },
+        { $set: { status: "Cancelled" } },
+        { returnDocument: "after", session }
+      );
+      if (!order) return;
+
+      if (order.mode === "BUY" && order.reservedAmount > 0) {
+        const user = await UserModel.findByIdAndUpdate(
+          req.user.id,
+          { $inc: { walletBalance: order.reservedAmount } },
+          { returnDocument: "after", session }
+        );
+        result = { newBalance: user?.walletBalance };
+        return;
+      }
+      if (order.mode !== "SELL") return;
+
+      const holding = await HoldingsModel.findOne({ name: order.name, userId: req.user.id }).session(session);
+      if (holding) {
+        const currentCost = holding.qty * holding.avg;
+        const restoredCost = order.qty * (order.reservedAvg || order.price);
+        const restoredQty = holding.qty + order.qty;
+        holding.avg = (currentCost + restoredCost) / restoredQty;
+        holding.qty = restoredQty;
+        await holding.save({ session });
+      } else {
+        await HoldingsModel.create([{
+          userId: req.user.id, name: order.name, qty: order.qty,
+          avg: order.reservedAvg || order.price, price: order.price,
+          net: "0.00%", day: "0.00%", isLoss: false,
+        }], { session });
+      }
+    });
+
+    if (!order) return res.status(404).json({ message: "Order not found" });
+
+    req.app.get("io")?.to(`user:${req.user.id}`).emit("order-updated", {
+      ...order.toObject(),
+      ...result,
+    });
+    res.json({ message: "Order cancelled successfully", ...result });
   } catch (error) {
     console.error("Cancel Order Error:", error);
     res.status(500).json({ message: "Failed to cancel order" });
+  } finally {
+    if (session) await session.endSession();
   }
 };

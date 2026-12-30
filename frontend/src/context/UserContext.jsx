@@ -1,8 +1,9 @@
-import React, { createContext, useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import axios from "axios";
 import { API_URL } from "../config";
+import { UserContext } from "./UserContextValue";
 
-export const UserContext = createContext();
+export { UserContext } from "./UserContextValue";
 
 export const UserProvider = ({ children }) => {
   const [user, setUser] = useState({
@@ -16,9 +17,20 @@ export const UserProvider = ({ children }) => {
   const [isAuthenticated, setIsAuthenticated] = useState(!!localStorage.getItem("token"));
   const [loading, setLoading] = useState(true);
 
-  const updateBalance = (newBalance) => {
+  const updateBalance = useCallback((newBalance) => {
     setUser((prev) => ({ ...prev, walletBalance: newBalance }));
-  };
+  }, []);
+  const refreshProfile = useCallback(async () => {
+    const token = localStorage.getItem("token");
+    if (!token) return;
+    const res = await axios.get(`${API_URL}/user/profile`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    setUser(res.data);
+    localStorage.setItem("walletBalance", res.data.walletBalance);
+    if (res.data.avatar) localStorage.setItem("avatar", res.data.avatar);
+    return res.data;
+  }, []);
 
   const login = (token, balance) => {
     localStorage.setItem("token", token);
@@ -37,24 +49,13 @@ export const UserProvider = ({ children }) => {
   useEffect(() => {
     const fetchProfile = async () => {
       try {
-        const token = localStorage.getItem("token");
         // If no token exists, stop loading and return (Guest state)
-        if (!token) {
+        if (!localStorage.getItem("token")) {
           setLoading(false);
           return;
         }
-
-        const res = await axios.get(`${API_URL}/user/profile`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        
-        setUser(res.data);
-        // Sync local storage with fresh data from server
-        localStorage.setItem("walletBalance", res.data.walletBalance);
-        if (res.data.avatar) {
-          localStorage.setItem("avatar", res.data.avatar);
-        }
-      } catch (error) {
+        await refreshProfile();
+      } catch {
         console.error("Failed to load user profile");
         // FIX: Log out if token is invalid or server error occurs
         logout();
@@ -64,10 +65,10 @@ export const UserProvider = ({ children }) => {
     };
 
     fetchProfile();
-  }, [isAuthenticated]);
+  }, [isAuthenticated, refreshProfile]);
 
   return (
-    <UserContext.Provider value={{ user, setUser, updateBalance, isAuthenticated, login, logout, loading }}>
+    <UserContext.Provider value={{ user, setUser, updateBalance, refreshProfile, isAuthenticated, login, logout, loading }}>
       {children}
     </UserContext.Provider>
   );

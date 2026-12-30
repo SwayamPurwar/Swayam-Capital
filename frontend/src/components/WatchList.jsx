@@ -9,7 +9,7 @@ import {
   Delete // ✅ Import Delete Icon
 } from "@mui/icons-material";
 import { io } from "socket.io-client"; 
-import { API_URL } from "../config";
+import { API_URL, WS_URL } from "../config";
 import axios from "axios";
 import { toast } from "react-toastify"; 
 import OrderWindow from "./OrderWindow"; 
@@ -44,9 +44,15 @@ const WatchList = () => {
   };
 
   useEffect(() => {
-    fetchWatchlist();
+    const token = localStorage.getItem("token");
+    if (token) {
+      axios.get(`${API_URL}/market/my-watchlist`, {
+        headers: { Authorization: `Bearer ${token}` }
+      }).then((res) => setWatchlist(res.data))
+        .catch((err) => console.error("Error fetching watchlist", err));
+    }
     
-    const socket = io(API_URL); 
+    const socket = io(WS_URL);
     socket.on("market-data", (data) => {
        setWatchlist(prevList => prevList.map(item => {
           const updatedItem = data.find(d => d.name === item.name);
@@ -63,24 +69,33 @@ const WatchList = () => {
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    const query = searchQuery.trim();
+
+    setSearchResults([]);
+    setIsSearching(query.length > 1);
     const delayDebounceFn = setTimeout(() => {
-      if (searchQuery.trim().length > 1) {
-        setIsSearching(true);
-        axios.get(`${API_URL}/market/search?q=${searchQuery}`)
+      if (query.length > 1) {
+        axios.get(`${API_URL}/market/search`, { params: { q: query }, signal: controller.signal })
           .then(res => {
             setSearchResults(res.data);
             setIsSearching(false);
           })
           .catch(err => {
-            console.error("Search Error", err);
-            setIsSearching(false);
+            if (err.code !== "ERR_CANCELED") {
+              console.error("Search Error", err);
+              setIsSearching(false);
+            }
           });
       } else {
-        setSearchResults([]);
+        setIsSearching(false);
       }
     }, 500); 
 
-    return () => clearTimeout(delayDebounceFn);
+    return () => {
+      clearTimeout(delayDebounceFn);
+      controller.abort();
+    };
   }, [searchQuery]);
 
   // 2. Add to Watchlist Handler
@@ -111,6 +126,7 @@ const WatchList = () => {
       toast.info(`${symbol} removed`);
       fetchWatchlist(); // Refresh list immediately
     } catch (err) {
+      console.error("Failed to remove watchlist item", err);
       toast.error("Failed to remove");
     }
   };
@@ -178,7 +194,7 @@ const WatchList = () => {
                     {/* CASE 1: Searching + Not in List -> ADD BUTTON */}
                     {searchQuery.length > 1 && !isInWatchlist ? (
                         <Tooltip title="Add to Watchlist" placement="top" arrow TransitionComponent={Grow}>
-                            <button className="action-btn" style={{backgroundColor: "#4caf50", color: "#fff"}} onClick={() => handleAddToWatchlist(stock.name)}>
+                        <button className="action-btn" style={{backgroundColor: "#4caf50", color: "#fff"}} onClick={() => handleAddToWatchlist(stock.symbol || stock.name)}>
                                <Add style={{ fontSize: "16px" }}/>
                             </button>
                         </Tooltip>
@@ -196,7 +212,7 @@ const WatchList = () => {
                         
                         {/* ✅ CASE 2: Already in Watchlist -> REMOVE BUTTON */}
                         <Tooltip title="Remove" placement="top" arrow TransitionComponent={Grow}>
-                            <button className="action-btn" style={{color: "#df514d"}} onClick={() => handleRemoveFromWatchlist(stock.name)}>
+                            <button className="action-btn" style={{color: "#df514d"}} onClick={() => handleRemoveFromWatchlist(stock.symbol || stock.name)}>
                                <Delete className="icon" style={{color: "#df514d"}}/>
                             </button>
                         </Tooltip>
