@@ -45,10 +45,10 @@ const Orders = () => {
     setCancelingOrderId(orderId);
     try {
       const token = localStorage.getItem("token");
-      const res = await axios.put(`${API_URL}/cancelOrder/${orderId}`, {}, {
+      await axios.put(`${API_URL}/cancelOrder/${orderId}`, {}, {
         headers: { Authorization: `Bearer ${token}` }
       });
-      if (res.data.newBalance !== undefined) updateBalance(res.data.newBalance);
+      refreshProfile().catch((err) => console.error("Error refreshing account:", err));
       setOrders((current) => current.map((order) =>
         order._id === orderId ? { ...order, status: "Cancelled" } : order
       ));

@@ -13,6 +13,7 @@ const OrdersSchema = new mongoose.Schema({
     isTriggered: { type: Boolean, default: false }, // Has the trigger been hit?
     reservedAvg: { type: Number },
     reservedAmount: { type: Number },
+    sharesReserved: { type: Boolean, default: false },
 }, { timestamps: true });
 
 OrdersSchema.index({ status: 1 });

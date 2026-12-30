@@ -2,7 +2,7 @@ const OrdersModel = require("../models/OrdersModel");
 const mongoose = require("mongoose");
 const HoldingsModel = require("../models/HoldingsModel");
 const UserModel = require("../models/UserModel");
-const { getMarketPrice } = require("./marketController");
+const { getMarketPrice, untrackIfUnused } = require("./marketController");
 const { z } = require("zod"); 
 
 // Validation Schema
@@ -102,16 +102,23 @@ module.exports.createNewOrder = async (req, res) => {
         return;
       }
 
+      const holdingUpdate = shouldPend
+        ? { $inc: { reservedQty: qty } }
+        : { $inc: { qty: -qty } };
       const holding = await HoldingsModel.findOneAndUpdate(
-        { name, userId, qty: { $gte: qty } },
-        { $inc: { qty: -qty } },
+        {
+          name,
+          userId,
+          $expr: { $gte: [{ $subtract: ["$qty", { $ifNull: ["$reservedQty", 0] }] }, qty] },
+        },
+        holdingUpdate,
         { returnDocument: "after", session }
       );
       if (!holding) {
         result = { status: 400, message: "Insufficient shares to sell" };
         return;
       }
-      if (holding.qty === 0) await HoldingsModel.deleteOne({ _id: holding._id }, { session });
+      if (!shouldPend && holding.qty === 0) await HoldingsModel.deleteOne({ _id: holding._id }, { session });
 
       if (!shouldPend) {
         user = await UserModel.findByIdAndUpdate(
@@ -127,6 +134,7 @@ module.exports.createNewOrder = async (req, res) => {
         orderType: orderTypeValue,
         triggerPrice: triggerPrice || 0,
         reservedAvg: holding.avg,
+        sharesReserved: shouldPend,
       }], { session });
       result = { newOrder, newBalance: user.walletBalance };
     });
@@ -134,6 +142,7 @@ module.exports.createNewOrder = async (req, res) => {
     if (result?.status) return res.status(result.status).json({ message: result.message });
     if (result?.newOrder) {
       req.app.get("io")?.to(`user:${userId}`).emit("order-updated", result.newOrder);
+      if (mode === "SELL" && !shouldPend) await untrackIfUnused(name);
     }
     return res.json({ message: `${mode === "BUY" ? "Buy" : "Sell"} order placed!`, ...result });
 
@@ -173,6 +182,16 @@ module.exports.cancelOrder = async (req, res) => {
       }
       if (order.mode !== "SELL") return;
 
+      if (order.sharesReserved) {
+        const holding = await HoldingsModel.findOneAndUpdate(
+          { name: order.name, userId: req.user.id, reservedQty: { $gte: order.qty } },
+          { $inc: { reservedQty: -order.qty } },
+          { returnDocument: "after", session }
+        );
+        if (!holding) throw new Error("Reserved shares could not be restored");
+        return;
+      }
+
       const holding = await HoldingsModel.findOne({ name: order.name, userId: req.user.id }).session(session);
       if (holding) {
         const currentCost = holding.qty * holding.avg;
@@ -196,6 +215,7 @@ module.exports.cancelOrder = async (req, res) => {
       ...order.toObject(),
       ...result,
     });
+    await untrackIfUnused(order.name);
     res.json({ message: "Order cancelled successfully", ...result });
   } catch (error) {
     console.error("Cancel Order Error:", error);

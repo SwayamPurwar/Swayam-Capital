@@ -20,7 +20,7 @@ import Signup from "./pages/Signup";
 import { UserContext } from "./context/UserContextValue";
 
 function App() {
-  const { isAuthenticated, loading } = useContext(UserContext);
+  const { isAuthenticated, loading, profileError, refreshProfile } = useContext(UserContext);
 
   // 1. Prevent any rendering until we know if the user is logged in
   if (loading) {
@@ -35,6 +35,12 @@ function App() {
     <BrowserRouter>
     {isAuthenticated && <NotificationListener />}
       <ToastContainer position="bottom-right" autoClose={2000} hideProgressBar={false} theme="colored" />
+      {isAuthenticated && profileError && (
+        <div role="alert" style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: "12px", padding: "10px 16px", background: "#3a2b12", color: "#ffd180" }}>
+          Account details could not be refreshed. Showing saved details where available.
+          <button type="button" onClick={() => refreshProfile().catch(() => {})} style={{ cursor: "pointer" }}>Retry</button>
+        </div>
+      )}
       
       {/* 2. TopBar is ONLY visible when logged in */}
       {isAuthenticated && <TopBar />}

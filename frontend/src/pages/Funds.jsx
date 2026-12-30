@@ -59,8 +59,12 @@ const Funds = () => {
 
   const verifyDeposit = async (payment) => {
     setPendingPayment(payment);
-    sessionStorage.setItem("pendingPaymentVerification", JSON.stringify(payment));
     try {
+      try {
+        sessionStorage.setItem("pendingPaymentVerification", JSON.stringify(payment));
+      } catch (storageError) {
+        console.warn("Could not persist payment verification for retry:", storageError);
+      }
       const verifyRes = await axios.post(`${API_URL}/payment/verify-payment`, {
         razorpay_order_id: payment.razorpay_order_id,
         razorpay_payment_id: payment.razorpay_payment_id,
@@ -70,7 +74,11 @@ const Funds = () => {
       });
       updateBalance(verifyRes.data.newBalance);
       toast.success(`Successfully added ₹${payment.amount}`);
-      sessionStorage.removeItem("pendingPaymentVerification");
+      try {
+        sessionStorage.removeItem("pendingPaymentVerification");
+      } catch (storageError) {
+        console.warn("Could not clear saved payment verification:", storageError);
+      }
       setPendingPayment(null);
       setIsWindowOpen(false);
       fetchTransactions();
@@ -139,9 +147,9 @@ const Funds = () => {
             await verifyDeposit({ ...response, amount });
           },
           prefill: {
-            name: user.username || "User",
-            email: "user@example.com",
-            contact: "9999999999",
+            name: user.name || "",
+            email: user.email || "",
+            contact: user.phone || "",
           },
           theme: { color: "#4caf50" },
         };

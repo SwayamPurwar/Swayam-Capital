@@ -70,6 +70,23 @@ module.exports.getMarketPrice = (symbol) => {
   return stock ? stock.price : null;
 };
 
+module.exports.untrackIfUnused = async (name) => {
+  try {
+    const symbol = toYahooSymbol(name);
+    if (BASE_SYMBOLS.includes(symbol) || !dynamicSymbols.includes(symbol)) return;
+    const [stillWatched, hasHolding, hasOpenOrder] = await Promise.all([
+      UserModel.exists({ watchlist: symbol }),
+      HoldingsModel.exists({ name }),
+      OrdersModel.exists({ name, status: { $in: ["Pending", "Processing"] } }),
+    ]);
+    if (!stillWatched && !hasHolding && !hasOpenOrder) {
+      dynamicSymbols = dynamicSymbols.filter((item) => item !== symbol);
+    }
+  } catch (error) {
+    console.error("Failed to clean up market tracking:", error.message);
+  }
+};
+
 module.exports.getLivePrices = (req, res) => {
   res.json(marketData);
 };
@@ -269,6 +286,27 @@ module.exports.startMarketEngine = (io) => {
 const processPendingOrders = async (currentMarketData, io) => {
   try {
     const pendingOrders = await OrdersModel.find({ status: "Pending" });
+    const trackedNames = new Set(currentMarketData.map((stock) => stock.name));
+    const untrackedSymbols = [...new Set(
+      pendingOrders
+        .filter((order) => !trackedNames.has(order.name))
+        .map((order) => toYahooSymbol(order.name))
+    )];
+    const quoteBatches = [];
+    for (let index = 0; index < untrackedSymbols.length; index += 100) {
+      quoteBatches.push(untrackedSymbols.slice(index, index + 100));
+    }
+    const fallbackResults = (await Promise.all(
+      quoteBatches.map((symbols) => yahooFinance.quote(symbols).catch(() => []))
+    )).flat();
+    const fallbackMarketData = fallbackResults
+      .filter((stock) => stock && typeof stock.symbol === "string" && Number.isFinite(stock.regularMarketPrice) && stock.regularMarketPrice > 0)
+      .map((stock) => ({
+        name: stock.symbol.endsWith(".BO") ? stock.symbol : stock.symbol.replace(".NS", ""),
+        symbol: stock.symbol,
+        price: stock.regularMarketPrice,
+      }));
+    const orderMarketData = [...currentMarketData, ...fallbackMarketData];
 
     await Promise.all(
       pendingOrders.map(async (pendingOrder) => {
@@ -286,7 +324,7 @@ const processPendingOrders = async (currentMarketData, io) => {
         try {
           session = await mongoose.startSession();
           await session.withTransaction(async () => {
-            const stock = currentMarketData.find((item) => item.name === order.name);
+            const stock = orderMarketData.find((item) => item.name === order.name);
             if (!stock) {
               order.status = "Pending";
               await order.save({ session });
@@ -341,11 +379,32 @@ const processPendingOrders = async (currentMarketData, io) => {
               }
               executed = true;
             } else if (order.mode === "SELL" && stock.price >= order.price) {
-              await UserModel.findByIdAndUpdate(
+              if (order.sharesReserved) {
+                const holding = await HoldingsModel.findOneAndUpdate(
+                  { name: order.name, userId: order.userId, qty: { $gte: order.qty }, reservedQty: { $gte: order.qty } },
+                  { $inc: { qty: -order.qty, reservedQty: -order.qty } },
+                  { returnDocument: "after", session }
+                );
+                if (!holding) {
+                  order.status = "Rejected";
+                  await order.save({ session });
+                  updatedOrder = order.toObject();
+                  return;
+                }
+                if (holding.qty === 0) await HoldingsModel.deleteOne({ _id: holding._id }, { session });
+              }
+              const user = await UserModel.findByIdAndUpdate(
                 order.userId,
                 { $inc: { walletBalance: order.qty * stock.price } },
-                { session }
+                { returnDocument: "after", session }
               );
+              if (!user) {
+                order.status = "Rejected";
+                await order.save({ session });
+                updatedOrder = order.toObject();
+                return;
+              }
+              updatedBalance = user.walletBalance;
               executed = true;
             }
 
@@ -361,6 +420,9 @@ const processPendingOrders = async (currentMarketData, io) => {
             if (user?.telegramChatId) sendTelegramAlert(user.telegramChatId, `🎯 <b>Swayam Capital GTT Alert</b>\n\n${message}`);
           }
           if (updatedOrder) io?.to(`user:${order.userId.toString()}`).emit("order-updated", updatedOrder);
+      if (updatedOrder && (updatedOrder.status === "Rejected" || (updatedOrder.status === "Executed" && order.mode === "SELL"))) {
+        await module.exports.untrackIfUnused(order.name);
+      }
         } catch (error) {
           console.error("Pending order processing failed:", error);
           await OrdersModel.updateOne({ _id: order._id, status: "Processing" }, { $set: { status: "Pending" } });

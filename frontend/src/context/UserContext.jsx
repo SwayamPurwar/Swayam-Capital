@@ -5,17 +5,22 @@ import { UserContext } from "./UserContextValue";
 
 export { UserContext } from "./UserContextValue";
 
+const getInitialUser = () => {
+  const defaults = { walletBalance: Number(localStorage.getItem("walletBalance")) || 0, avatar: localStorage.getItem("avatar") || "", email: "", name: "" };
+  try {
+    return { ...defaults, ...JSON.parse(localStorage.getItem("userProfile") || "{}") };
+  } catch {
+    return defaults;
+  }
+};
+
 export const UserProvider = ({ children }) => {
-  const [user, setUser] = useState({
-    walletBalance: 0,
-    avatar: "",
-    email: "",
-    name: ""
-  });
+  const [user, setUser] = useState(getInitialUser);
   
   // Initialize auth state based on presence of token
   const [isAuthenticated, setIsAuthenticated] = useState(!!localStorage.getItem("token"));
   const [loading, setLoading] = useState(true);
+  const [profileError, setProfileError] = useState(false);
 
   const updateBalance = useCallback((newBalance) => {
     setUser((prev) => ({ ...prev, walletBalance: newBalance }));
@@ -27,6 +32,8 @@ export const UserProvider = ({ children }) => {
       headers: { Authorization: `Bearer ${token}` }
     });
     setUser(res.data);
+    setProfileError(false);
+    localStorage.setItem("userProfile", JSON.stringify(res.data));
     localStorage.setItem("walletBalance", res.data.walletBalance);
     if (res.data.avatar) localStorage.setItem("avatar", res.data.avatar);
     return res.data;
@@ -35,6 +42,9 @@ export const UserProvider = ({ children }) => {
   const login = (token, balance) => {
     localStorage.setItem("token", token);
     localStorage.setItem("walletBalance", balance);
+    setUser((prev) => ({ ...prev, walletBalance: balance }));
+    setProfileError(false);
+    setLoading(true);
     setIsAuthenticated(true);
   };
 
@@ -42,7 +52,9 @@ export const UserProvider = ({ children }) => {
     localStorage.removeItem("token");
     localStorage.removeItem("walletBalance");
     localStorage.removeItem("avatar");
+    localStorage.removeItem("userProfile");
     setIsAuthenticated(false);
+    setProfileError(false);
     setUser({ walletBalance: 0, avatar: "", email: "", name: "" });
   };
 
@@ -55,10 +67,11 @@ export const UserProvider = ({ children }) => {
           return;
         }
         await refreshProfile();
-      } catch {
+      } catch (error) {
+        const status = error.response?.status;
         console.error("Failed to load user profile");
-        // FIX: Log out if token is invalid or server error occurs
-        logout();
+        if ([401, 403, 404].includes(status)) logout();
+        else setProfileError(true);
       } finally {
         setLoading(false);
       }
@@ -68,7 +81,7 @@ export const UserProvider = ({ children }) => {
   }, [isAuthenticated, refreshProfile]);
 
   return (
-    <UserContext.Provider value={{ user, setUser, updateBalance, refreshProfile, isAuthenticated, login, logout, loading }}>
+    <UserContext.Provider value={{ user, setUser, updateBalance, refreshProfile, profileError, isAuthenticated, login, logout, loading }}>
       {children}
     </UserContext.Provider>
   );

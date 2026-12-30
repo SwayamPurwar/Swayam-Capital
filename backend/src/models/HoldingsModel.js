@@ -4,6 +4,7 @@ const HoldingsSchema = new mongoose.Schema({
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true }, // <-- ADD THIS
     name: { type: String, required: true },
     qty: { type: Number, required: true },
+    reservedQty: { type: Number, default: 0 },
     avg: { type: Number, required: true },
     price: { type: Number, required: true },
     net: { type: String, required: true },

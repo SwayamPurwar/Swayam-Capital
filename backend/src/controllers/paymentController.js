@@ -5,6 +5,14 @@ const UserModel = require("../models/UserModel");
 const TransactionModel = require("../models/TransactionModel");
 const PaymentOrderModel = require("../models/PaymentOrderModel");
 
+const toPaise = (value) => {
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return null;
+  const paise = Math.round(amount * 100);
+  if (!Number.isSafeInteger(paise) || Math.abs(amount * 100 - paise) > 1e-7) return null;
+  return paise;
+};
+
 // Initialize Razorpay
 // ⚠️ IMPORTANT: Ensure these keys are in your backend .env file
 const razorpay = new Razorpay({
@@ -15,13 +23,14 @@ const razorpay = new Razorpay({
 // 1. Create Order (Deposit)
 module.exports.createOrder = async (req, res) => {
   try {
-    const amount = Number(req.body.amount);
-    if (!Number.isFinite(amount) || amount < 1 || !Number.isSafeInteger(amount * 100)) {
+    const amountInPaise = toPaise(req.body.amount);
+    if (amountInPaise === null || amountInPaise < 100) {
       return res.status(400).json({ message: "Invalid amount" });
     }
+    const amount = amountInPaise / 100;
 
     const options = {
-      amount: amount * 100, // Amount in paise (e.g., 500 INR = 50000 paise)
+      amount: amountInPaise, // Amount in paise (e.g., 500 INR = 50000 paise)
       currency: "INR",
       receipt: `receipt_${Date.now()}`,
     };
@@ -74,7 +83,7 @@ module.exports.verifyPayment = async (req, res) => {
     ]);
     if (
       razorpayOrder.id !== paymentOrder.razorpayOrderId ||
-      razorpayOrder.amount !== paymentOrder.amount * 100 ||
+      razorpayOrder.amount !== Math.round(paymentOrder.amount * 100) ||
       payment.order_id !== razorpayOrder.id ||
       payment.amount !== razorpayOrder.amount ||
       payment.currency !== "INR" ||
@@ -178,12 +187,13 @@ module.exports.verifyPayment = async (req, res) => {
 module.exports.withdrawFunds = async (req, res) => {
   let session;
   try {
-    const amount = Number(req.body.amount);
+    const amountInPaise = toPaise(req.body.amount);
     const userId = req.user.id;
 
-    if (!Number.isFinite(amount) || amount <= 0 || !Number.isSafeInteger(amount * 100)) {
+    if (amountInPaise === null || amountInPaise <= 0) {
       return res.status(400).json({ message: "Invalid amount" });
     }
+    const amount = amountInPaise / 100;
 
     session = await mongoose.startSession();
     let outcome;

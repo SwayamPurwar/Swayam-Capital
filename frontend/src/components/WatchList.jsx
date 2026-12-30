@@ -19,8 +19,7 @@ import "./WatchList.css";
 const WatchList = () => {
   const [watchlist, setWatchlist] = useState([]);
   const [searchQuery, setSearchQuery] = useState("");
-  const [searchResults, setSearchResults] = useState([]);
-  const [isSearching, setIsSearching] = useState(false);
+  const [searchState, setSearchState] = useState({ query: "", results: [], loading: false });
   
   const [isBuyWindowOpen, setIsBuyWindowOpen] = useState(false);
   const [isSellWindowOpen, setIsSellWindowOpen] = useState(false);
@@ -59,9 +58,12 @@ const WatchList = () => {
           return updatedItem ? updatedItem : item;
        }));
        
-       setSearchResults(prev => prev.map(searchedItem => {
+       setSearchState(prev => ({
+         ...prev,
+         results: prev.results.map(searchedItem => {
            const liveUpdate = data.find(d => d.name === searchedItem.name);
            return liveUpdate ? liveUpdate : searchedItem;
+         }),
        }));
     });
 
@@ -72,23 +74,21 @@ const WatchList = () => {
     const controller = new AbortController();
     const query = searchQuery.trim();
 
-    setSearchResults([]);
-    setIsSearching(query.length > 1);
     const delayDebounceFn = setTimeout(() => {
       if (query.length > 1) {
+        setSearchState({ query, results: [], loading: true });
         axios.get(`${API_URL}/market/search`, { params: { q: query }, signal: controller.signal })
           .then(res => {
-            setSearchResults(res.data);
-            setIsSearching(false);
+            setSearchState({ query, results: res.data, loading: false });
           })
           .catch(err => {
             if (err.code !== "ERR_CANCELED") {
               console.error("Search Error", err);
-              setIsSearching(false);
+              setSearchState({ query, results: [], loading: false });
             }
           });
       } else {
-        setIsSearching(false);
+        setSearchState({ query, results: [], loading: false });
       }
     }, 500); 
 
@@ -109,7 +109,7 @@ const WatchList = () => {
       toast.success(`${symbol} added to watchlist`);
       fetchWatchlist(); 
       setSearchQuery(""); 
-      setSearchResults([]);
+      setSearchState({ query: "", results: [], loading: false });
     } catch (err) {
       toast.error(err.response?.data?.message || "Failed to add");
     }
@@ -147,7 +147,11 @@ const WatchList = () => {
     setIsBuyWindowOpen(false); setIsSellWindowOpen(false); setIsChartOpen(false);
   };
 
-  const displayList = searchQuery.length > 1 ? searchResults : watchlist;
+  const normalizedSearchQuery = searchQuery.trim();
+  const isSearchQueryActive = normalizedSearchQuery.length > 1;
+  const searchResults = searchState.query === normalizedSearchQuery ? searchState.results : [];
+  const isSearching = isSearchQueryActive && (searchState.query !== normalizedSearchQuery || searchState.loading);
+  const displayList = isSearchQueryActive ? searchResults : watchlist;
 
   return (
     <div className="watchlist-sub-container">
@@ -167,9 +171,9 @@ const WatchList = () => {
       </div>
 
       <ul className="list">
-        {isSearching && searchQuery.length > 1 ? (
+        {isSearching ? (
            <li style={{ padding: "20px", textAlign: "center", color: "#888", borderBottom: "none" }}>Searching Market...</li>
-        ) : displayList.length === 0 && searchQuery.length > 1 ? (
+        ) : displayList.length === 0 && isSearchQueryActive ? (
            <li style={{ padding: "20px", textAlign: "center", color: "#888", borderBottom: "none" }}>No stocks found for "{searchQuery}"</li>
         ) : (
           displayList.map((stock, index) => {
@@ -192,7 +196,7 @@ const WatchList = () => {
 
                 <div className="actions">
                     {/* CASE 1: Searching + Not in List -> ADD BUTTON */}
-                    {searchQuery.length > 1 && !isInWatchlist ? (
+                    {isSearchQueryActive && !isInWatchlist ? (
                         <Tooltip title="Add to Watchlist" placement="top" arrow TransitionComponent={Grow}>
                         <button className="action-btn" style={{backgroundColor: "#4caf50", color: "#fff"}} onClick={() => handleAddToWatchlist(stock.symbol || stock.name)}>
                                <Add style={{ fontSize: "16px" }}/>

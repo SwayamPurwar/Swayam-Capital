@@ -1,97 +1,198 @@
-import React, { useContext } from "react";
+import React, { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import axios from "axios";
 import { Link } from "react-router-dom";
+import { io } from "socket.io-client";
+import { API_URL, WS_URL } from "../config";
 import { UserContext } from "../context/UserContextValue";
+import { useMarketData } from "../hooks/useMarketData";
+import "./Dashboard.css";
+
+const currency = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+const formatCurrency = (amount) => currency.format(Number(amount) || 0);
 
 const Dashboard = () => {
   const { user } = useContext(UserContext);
-  const formattedName = user.name ? user.name : (user.email ? user.email.split('@')[0] : "User");
+  const { marketData, isConnected } = useMarketData();
+  const [holdings, setHoldings] = useState([]);
+  const [holdingsLoading, setHoldingsLoading] = useState(true);
+  const [holdingsError, setHoldingsError] = useState(false);
+
+  const fetchHoldings = useCallback(async () => {
+    const token = localStorage.getItem("token");
+    if (!token) {
+      setHoldings([]);
+      setHoldingsLoading(false);
+      return;
+    }
+
+    try {
+      const response = await axios.get(`${API_URL}/allHoldings`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      setHoldings(Array.isArray(response.data) ? response.data : []);
+      setHoldingsError(false);
+    } catch (error) {
+      console.error("Could not load dashboard holdings:", error);
+      setHoldingsError(true);
+    } finally {
+      setHoldingsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchHoldings();
+
+    const socket = io(WS_URL, {
+      transports: ["websocket"],
+      auth: { token: localStorage.getItem("token") },
+    });
+    socket.on("order-updated", fetchHoldings);
+
+    return () => {
+      socket.off("order-updated", fetchHoldings);
+      socket.disconnect();
+    };
+  }, [fetchHoldings]);
+
+  const tableData = useMemo(() => holdings.map((holding) => {
+    const liveQuote = marketData.find((quote) => quote.name === holding.name);
+    const currentPrice = Number(liveQuote?.price ?? holding.price ?? holding.avg) || 0;
+    const qty = Number(holding.qty) || 0;
+    const avg = Number(holding.avg) || 0;
+    const invested = avg * qty;
+    const currentValue = currentPrice * qty;
+
+    return {
+      ...holding,
+      qty,
+      avg,
+      currentPrice,
+      invested,
+      currentValue,
+      pnl: currentValue - invested,
+    };
+  }), [holdings, marketData]);
+
+  const totals = useMemo(() => tableData.reduce((result, holding) => ({
+    invested: result.invested + holding.invested,
+    currentValue: result.currentValue + holding.currentValue,
+    pnl: result.pnl + holding.pnl,
+  }), { invested: 0, currentValue: 0, pnl: 0 }), [tableData]);
+
+  const walletBalance = Number(user?.walletBalance) || 0;
+  const totalAccountValue = walletBalance + totals.currentValue;
+  const pnlPercent = totals.invested > 0 ? (totals.pnl / totals.invested) * 100 : 0;
+  const formattedName = user?.name || (user?.email ? user.email.split("@")[0] : "there");
+  const investmentShare = totals.currentValue > 0
+    ? Math.min(100, (totals.invested / totals.currentValue) * 100)
+    : 0;
 
   return (
-    <div style={{ padding: "40px", maxWidth: "1000px", margin: "0 auto" }}>
-      <h2 style={{ color: "#e0e0e0", fontWeight: "400", fontSize: "1.5rem", marginBottom: "40px" }}>
-        Hi, {formattedName.charAt(0).toUpperCase() + formattedName.slice(1)}
-      </h2>
+    <main className="dashboard-page">
+      <header className="dashboard-header">
+        <div>
+          <p className="dashboard-eyebrow">OVERVIEW</p>
+          <h1>Hi, {formattedName.charAt(0).toUpperCase() + formattedName.slice(1)}</h1>
+          <p className="dashboard-subtitle">Here’s how your account is doing.</p>
+        </div>
+        <div className={`dashboard-market-status ${isConnected ? "is-live" : "is-offline"}`}>
+          <span aria-hidden="true" />
+          {isConnected ? "Market feed connected" : "Connecting to market feed"}
+        </div>
+      </header>
 
-      {/* Margins Section */}
-      <div style={{ display: "flex", gap: "60px", marginBottom: "60px" }}>
-        {/* Equity */}
-        <div style={{ flex: 1 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "20px" }}>
-             <i className="fa-solid fa-chart-pie" style={{ color: "#888" }}></i>
-             <h3 style={{ fontSize: "1rem", color: "#cecece", fontWeight: "400" }}>Equity</h3>
+      <section className="dashboard-metrics" aria-label="Account summary">
+        <article className="dashboard-metric dashboard-metric-primary">
+          <p>Total account value</p>
+          <strong>{formatCurrency(totalAccountValue)}</strong>
+          <span>Cash balance plus current holdings</span>
+        </article>
+        <article className="dashboard-metric">
+          <p>Available cash</p>
+          <strong>{formatCurrency(walletBalance)}</strong>
+          <Link to="/funds">View funds <span aria-hidden="true">→</span></Link>
+        </article>
+        <article className="dashboard-metric">
+          <p>Invested</p>
+          <strong>{formatCurrency(totals.invested)}</strong>
+          <Link to="/holdings">View holdings <span aria-hidden="true">→</span></Link>
+        </article>
+      </section>
+
+      <section className="dashboard-panel dashboard-performance">
+        <div className="dashboard-section-heading">
+          <div>
+            <h2>Holdings performance</h2>
+            <p>Based on your average purchase price and latest available quotes.</p>
           </div>
-          
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}>
-            <div>
-              <h1 style={{ fontSize: "2.5rem", fontWeight: "400", color: "#cecece", margin: 0 }}>
-                {Number(user.walletBalance).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-              </h1>
-              <p className="text-muted" style={{ marginTop: "5px" }}>Margin available</p>
-            </div>
-            <div style={{ textAlign: "right", color: "#888", fontSize: "13px", lineHeight: "1.8" }}>
-              <p>Margins used <span style={{ color: "#cecece", marginLeft: "15px" }}>0.00</span></p>
-              <p>Opening balance <span style={{ color: "#cecece", marginLeft: "15px" }}>{Number(user.walletBalance).toLocaleString('en-IN')}</span></p>
-              <Link to="/funds" style={{ color: "#4184f3", display: "block", marginTop: "10px" }}><i className="fa-solid fa-circle-info"></i> View statement</Link>
-            </div>
-          </div>
+          <Link to="/holdings" className="dashboard-text-link">All holdings <span aria-hidden="true">→</span></Link>
         </div>
 
-        {/* Commodity */}
-        <div style={{ flex: 1 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "20px" }}>
-             <i className="fa-solid fa-droplet" style={{ color: "#888" }}></i>
-             <h3 style={{ fontSize: "1rem", color: "#cecece", fontWeight: "400" }}>Commodity</h3>
+        {holdingsLoading ? (
+          <div className="dashboard-message" role="status">Loading your portfolio…</div>
+        ) : holdingsError ? (
+          <div className="dashboard-message dashboard-error" role="alert">
+            <span>We couldn’t load your holdings.</span>
+            <button type="button" onClick={() => { setHoldingsLoading(true); fetchHoldings(); }}>Try again</button>
           </div>
-          
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}>
-            <div>
-              <h1 style={{ fontSize: "2.5rem", fontWeight: "400", color: "#cecece", margin: 0 }}>0.00</h1>
-              <p className="text-muted" style={{ marginTop: "5px" }}>Margin available</p>
+        ) : tableData.length === 0 ? (
+          <div className="dashboard-message dashboard-empty">
+            <p>You don’t have any holdings yet.</p>
+            <span>Add a stock from your watchlist to see your portfolio performance here.</span>
+          </div>
+        ) : (
+          <>
+            <div className="dashboard-performance-summary">
+              <div>
+                <span>Current value</span>
+                <strong>{formatCurrency(totals.currentValue)}</strong>
+              </div>
+              <div>
+                <span>Total P&amp;L</span>
+                <strong className={totals.pnl >= 0 ? "dashboard-profit" : "dashboard-loss"}>
+                  {totals.pnl > 0 ? "+" : ""}{formatCurrency(totals.pnl)}
+                  <small> ({pnlPercent.toFixed(2)}%)</small>
+                </strong>
+              </div>
             </div>
-            <div style={{ textAlign: "right", color: "#888", fontSize: "13px", lineHeight: "1.8" }}>
-              <p>Margins used <span style={{ color: "#cecece", marginLeft: "15px" }}>0.00</span></p>
-              <p>Opening balance <span style={{ color: "#cecece", marginLeft: "15px" }}>0.00</span></p>
-              <Link to="/funds" style={{ color: "#4184f3", display: "block", marginTop: "10px" }}><i className="fa-solid fa-circle-info"></i> View statement</Link>
+
+            <div className="dashboard-value-bar" aria-label="Investment compared with current value">
+              <div style={{ width: `${investmentShare}%` }} />
             </div>
-          </div>
-        </div>
-      </div>
-
-      <hr style={{ border: "none", borderBottom: "1px solid #2b2b2b", marginBottom: "40px" }} />
-
-      {/* Holdings Preview Section */}
-      <div>
-         <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "30px" }}>
-             <i className="fa-solid fa-briefcase" style={{ color: "#888" }}></i>
-             <h3 style={{ fontSize: "1rem", color: "#cecece", fontWeight: "400" }}>Holdings <span style={{color: "#888"}}>(0)</span></h3>
-          </div>
-
-          <div style={{ display: "flex", gap: "60px", marginBottom: "30px" }}>
-            <div style={{ flex: 1 }}>
-              <p style={{ color: "#4caf50", fontSize: "1.8rem", marginBottom: "5px" }}>0.00 <span style={{fontSize:"14px"}}>0.00%</span></p>
-              <p className="text-muted">P&L</p>
+            <div className="dashboard-value-legend">
+              <span><i className="dashboard-legend-current" />Current value</span>
+              <span><i className="dashboard-legend-invested" />Invested amount</span>
             </div>
-            <div style={{ flex: 1, textAlign: "right", color: "#888", fontSize: "13px", lineHeight: "1.8" }}>
-              <p>Current value <span style={{ color: "#cecece", marginLeft: "15px" }}>0.00</span></p>
-              <p>Investment <span style={{ color: "#cecece", marginLeft: "15px" }}>0.00</span></p>
-            </div>
-          </div>
 
-          {/* Blue Progress Bar */}
-          <div style={{ height: "40px", backgroundColor: "#3a61e8", display: "flex", width: "100%", marginBottom: "10px" }}>
-             <div style={{ width: "60%", backgroundColor: "#5b7df0", height: "100%" }}></div>
-          </div>
-          
-          <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: "#888" }}>
-             <span>0.00</span>
-             <div style={{ display: "flex", gap: "15px" }}>
-                <span><span style={{color:"#4184f3"}}>●</span> Current value</span>
-                <span>○ Investment value</span>
-                <span>○ P&L</span>
-             </div>
-          </div>
-      </div>
-    </div>
+            <div className="dashboard-holdings-list">
+              {tableData.slice(0, 5).map((holding) => (
+                <div className="dashboard-holding-row" key={holding._id || holding.name}>
+                  <div>
+                    <strong>{holding.name}</strong>
+                    <span>{holding.qty} shares · Avg. {formatCurrency(holding.avg)}</span>
+                  </div>
+                  <div className="dashboard-holding-value">
+                    <strong>{formatCurrency(holding.currentValue)}</strong>
+                    <span className={holding.pnl >= 0 ? "dashboard-profit" : "dashboard-loss"}>
+                      {holding.pnl > 0 ? "+" : ""}{formatCurrency(holding.pnl)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {tableData.length > 5 && (
+              <Link to="/holdings" className="dashboard-more-link">See all {tableData.length} holdings</Link>
+            )}
+          </>
+        )}
+      </section>
+    </main>
   );
 };
 
